@@ -1,8 +1,9 @@
 // Data per site this month, through the VPN and direct: what this device's proxy carried, by site (smart.ts siteOf:
 // a CDN's many hosts as one). The Data view lists the sites that spend the VPN's data most, to send the big ones direct.
-// Kept in traffic.json (a new month starts it over), saved once a minute while it grows.
+// Kept in traffic.json (a new month starts it over), saved once a minute while it grows. Usage monitor can be off
+// (setCounting): for this run, or for good (settings.ts countSites), which forgets the month's too (forget).
 import net from "node:net";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { userHome } from "./profile.js";
 import { siteOf } from "./smart.js";
@@ -25,6 +26,7 @@ interface Book {
 }
 let book: Book | null = null;
 let dirty = false;
+let on = true; // counting: off, nothing's counted, and nothing new is saved
 
 function current(): Book {
   if (!book) {
@@ -46,7 +48,7 @@ export const keyOf = (name?: string): string => (!name ? "(unnamed)" : net.isIP(
 
 /** Adds `bytes` to `name`'s site, through `via`. */
 export function count(name: string | undefined, via: Via, bytes: number): void {
-  if (bytes <= 0) return;
+  if (!on || bytes <= 0) return;
   const sites = current().sites;
   const k = keyOf(name);
   const row = (sites[k] ??= [0, 0]);
@@ -65,9 +67,39 @@ const flush = (c: { socket: net.Socket; name?: string; via: Via; counted: number
 
 /** Counts what `client` (a proxy client's connection, spliced to the site) carries, to `name`'s site through `via`. */
 export function track(client: net.Socket, name: string | undefined, via: Via): void {
+  if (!on) return;
   const c = { socket: client, name, via, counted: client.bytesRead + client.bytesWritten }; // its handshake isn't the site's
   live.add(c);
-  client.once("close", () => (flush(c), live.delete(c)));
+  client.once("close", () => void (live.delete(c) && flush(c))); // not if counting stopped meanwhile: it dropped them
+}
+
+/** Whether data is counted by site. */
+export const counting = (): boolean => on;
+
+/**
+ * Counts data by site, or stops: what's open is counted up to now and no more (counting again, only what opens then),
+ * and the month's counts are saved as they are.
+ */
+export function setCounting(want: boolean): void {
+  if (want === on) return;
+  if (!want) {
+    for (const c of live) flush(c);
+    live.clear();
+    save();
+  } else if (book && !Object.keys(book.sites).length) book.since = Date.now(); // none counted (forgotten): since now
+  on = want;
+}
+
+/** Forgets this month's counts, on disk too: counting again starts from now. */
+export function forget(): void {
+  live.clear();
+  book = book && { month: month(), since: Date.now(), sites: {} };
+  dirty = false;
+  try {
+    rmSync(file(), { force: true });
+  } catch {
+    /* read-only home: there's none */
+  }
 }
 
 /** This month's data by site, the VPN's biggest first, and since when it's counted. */

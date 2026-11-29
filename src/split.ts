@@ -2,7 +2,7 @@
 // foxhole's own proxy, which global mode's tun2socks feeds as well, so both modes agree.
 import net from "node:net";
 import { domainToASCII } from "node:url";
-import { iranian, knownBlocked, refreshLists, sanctioned } from "./smart.js";
+import { knownBlocked, local, refreshLists, sanctioned, type Country } from "./smart.js";
 
 export type Via = "vpn" | "direct";
 /** How a connection goes: as a rule or the default says, or (save data) direct if it opens that way, else the VPN. */
@@ -38,17 +38,40 @@ export const appsOn = (s: Split = current()): boolean => s.rules.some((r) => r.m
 export interface Split {
   default: Via; // for every site no rule matches
   rules: SplitRule[];
-  // With the default "vpn": Iranian sites direct before it (smart.ts), and with `probe` (save data) every other site
-  // too where it opens that way
-  smart?: boolean;
+  // With the default "vpn": a country's sites direct before it (smart.ts), Iran's (true, as before Russia's came, so
+  // a settings file or a link from then says the same) or Russia's ("ru"); with Iran's, `probe` (save data) every other
+  // site too where it opens that way. `probe` stays as it was while Russia's or none are picked, for Iran's next time.
+  smart?: true | "ru";
   probe?: boolean;
+  // A phone's notifications around the VPN (Google's push messaging: proxy.ts pushAround), where they connect that
+  // way: through it their quiet connection is closed every 4.5 minutes. Off unless picked: Google sees the real IP.
+  push?: boolean;
+  // Raman Fox: "DNS through the VPN" turned off (true). On, the default: a site through the VPN is looked up at the
+  // VPN's exit (it's dialled by name: Mozilla's server resolves it, in its own country), and save data's tries look
+  // a name up through the VPN too (DNS over HTTPS, proxy.ts vpnLookup), so the internet provider's DNS sees neither.
+  dnsLocal?: boolean;
 }
 
-/** The key smart's own decisions are counted under in `hits`. */
-export const SMART = "smart:ir";
+/** The country whose sites smart sends direct, as picked (whatever everything else's way), or null for none. Pure. */
+export const countryOf = (s: Split): Country | null => (s.smart === true ? "ir" : s.smart === "ru" ? "ru" : null);
 
-/** Smart is in force: on, with the rest through the VPN (with everything direct it decides nothing). Pure. */
-export const smartOn = (s: Split): boolean => !!s.smart && s.default === "vpn";
+/** `s` with `country`'s sites direct, or none's (null); save data as it was. Pure. */
+export function withCountry(s: Split, country: Country | null): Split {
+  const { smart: _, ...rest } = s;
+  return country === "ir" ? { ...rest, smart: true } : country === "ru" ? { ...rest, smart: "ru" } : rest;
+}
+
+/** The key smart's own decisions for `country`'s sites are counted under in `hits`. */
+export const smartKey = (country: Country): string => `smart:${country}`;
+
+/** Smart is in force: a country picked, with the rest through the VPN (with everything direct it decides nothing). Pure. */
+export const smartOn = (s: Split): boolean => countryOf(s) !== null && s.default === "vpn";
+
+/** Notifications go around the VPN where they can (Split tunneling's switch), the rest through it. Pure. */
+export const pushOn = (s: Split = current()): boolean => !!s.push && s.default === "vpn";
+
+/** Raman Fox: names are looked up through the VPN (at its exit), not by the internet provider's DNS; on unless turned off. */
+export const vpnDnsOn = (s: Split = current()): boolean => !s.dnsLocal;
 
 export const NO_SPLIT: Split = { default: "vpn", rules: [] };
 
@@ -101,13 +124,14 @@ function subnet(match: string): { list: net.BlockList; bits: number } {
 /**
  * The rule for a connection from the app `app` (when known) to the site `name` (when known) at the address `ip` (when
  * known), or null for the default. An app's rule decides all its connections; else the most specific site rule wins,
- * so the order never matters: the longest matching domain, else the longest matching address prefix. Pure.
+ * so the order never matters: the longest matching domain, else the longest matching address prefix. Pure. Any rules
+ * with a match go: Shield's too (blocker.ts).
  */
-export function ruleFor(split: Split, name?: string, ip?: string, app?: string): SplitRule | null {
+export function ruleFor<R extends { match: string }>(split: { rules: R[] }, name?: string, ip?: string, app?: string): R | null {
   const a = app?.toLowerCase();
   const mine = a ? split.rules.find((r) => appOf(r.match)?.toLowerCase() === a) : undefined;
   if (mine) return mine;
-  let best: SplitRule | null = null;
+  let best: R | null = null;
   let len = -1;
   const host = name?.toLowerCase().replace(/\.$/, "");
   if (host && !net.isIP(host)) {
@@ -141,11 +165,17 @@ export const currentSplit = (): Split => current();
 /** True when any connection could go direct, so the proxy needs each site's name. */
 export const splitOn = (s: Split = current()): boolean => s.rules.length > 0 || s.default === "direct" || smartOn(s);
 
-/** True when sites are tried direct first (save data): each one's first bytes are needed to try it with. */
-export const probeOn = (s: Split = current()): boolean => smartOn(s) && !!s.probe;
+/** True when sites are tried direct first (save data, with Iran's): each one's first bytes are needed to try it with. */
+export const probeOn = (s: Split = current()): boolean => smartOn(s) && countryOf(s) === "ir" && !!s.probe;
 
-/** Connections each rule routed, by its match ("" for the default): the TUI shows them. */
+/** Connections each rule routed, by its match ("" for the default, smartKey's for smart's): the TUI shows them. */
 export const hits = new Map<string, number>();
+
+/** Connections smart sent direct for the country picked in `s`: 0 with none. */
+export function smartHits(s: Split = current()): number {
+  const c = countryOf(s);
+  return c ? (hits.get(smartKey(c)) ?? 0) : 0;
+}
 
 /** Site names seen lately, the newest first: suggestions when adding a rule. */
 export const recentSites: string[] = [];
@@ -155,7 +185,7 @@ export function route(name?: string, ip?: string, app?: string): Route {
   const s = current();
   const r = ruleFor(s, name, ip, app);
   const smart = !r && smartOn(s) ? smartRoute(s, name, ip) : null;
-  const key = r?.match ?? (smart === "direct" ? SMART : "");
+  const key = r?.match ?? (smart === "direct" ? smartKey(countryOf(s)!) : "");
   hits.set(key, (hits.get(key) ?? 0) + 1);
   if (name && !net.isIP(name)) {
     const n = name.toLowerCase();
@@ -167,11 +197,12 @@ export function route(name?: string, ip?: string, app?: string): Route {
   return r?.via ?? smart ?? s.default;
 }
 
-/** Smart's way for a site no rule names (smartOn): Iranian direct; else, saving data, a try unless that's no use. */
+/** Smart's way for a site no rule names (smartOn): the country's direct; else, saving data (Iran's), a try unless that's no use. */
 function smartRoute(s: Split, name?: string, ip?: string): Route {
-  void refreshLists(); // once a run, in the background: new lists every week
-  if (iranian(name, ip)) return "direct";
-  return s.probe && !sanctioned(name) && !knownBlocked(name) ? "probe" : "vpn";
+  const c = countryOf(s)!;
+  void refreshLists(c); // once a run, in the background: new lists every week
+  if (local(c, name, ip)) return "direct";
+  return c === "ir" && s.probe && !sanctioned(name) && !knownBlocked(name) ? "probe" : "vpn";
 }
 
 /** route's way for `name`, uncounted: how it goes now, for the Split sheet's check. */
@@ -183,16 +214,20 @@ export function wayOf(name: string): Route {
 /** VPN or direct for `name`, uncounted: a DNS lookup isn't a connection. A site tried first is looked up in the tunnel. */
 export function viaOf(name: string): Via {
   const s = current();
-  return ruleFor(s, name)?.via ?? (smartOn(s) && iranian(name) ? "direct" : s.default);
+  return ruleFor(s, name)?.via ?? (smartOn(s) && local(countryOf(s)!, name) ? "direct" : s.default);
 }
 
-/** "3 sites direct", "1 site, 2 apps direct", "only 2 sites via VPN", "Iranian sites direct", or null when nothing is split: for the main screen. Pure. */
+/**
+ * "3 sites direct", "1 site, 2 apps direct", "only 2 sites via VPN", "Iranian sites direct", "Russian sites direct",
+ * or null when nothing is split: for the main screen. Pure.
+ */
 export function splitSummary(s: Split): string | null {
   const off = s.rules.filter((r) => r.via !== s.default);
   const apps = off.filter((r) => appOf(r.match) !== null).length;
   const count = (n: number, what: string) => (n ? `${n} ${what}${n === 1 ? "" : "s"}` : "");
   const sites = [count(off.length - apps, "site"), count(apps, "app")].filter(Boolean).join(", ");
-  if (smartOn(s)) return [s.probe ? "smart, saving data" : "Iranian sites direct", sites && `${sites} direct`].filter(Boolean).join(", ");
+  const country = smartOn(s) ? countryOf(s) : null;
+  if (country) return [country === "ru" ? "Russian sites direct" : s.probe ? "smart, saving data" : "Iranian sites direct", sites && `${sites} direct`].filter(Boolean).join(", ");
   if (s.default === "vpn") return sites ? `${sites} direct` : null;
   return sites ? `only ${sites} via VPN` : "all direct";
 }

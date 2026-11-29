@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Made by mobile/scripts/vectors.mjs from gui/renderer/flags/my.svg: change it there, then run the script again. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="60dp" android:height="60dp"
+    android:viewportWidth="60" android:viewportHeight="60">
+  <path android:pathData="M0,0h60v4.49h-60Z" android:fillColor="#FFCC0001" />
+  <path android:pathData="M0,4.29h60v4.49h-60Z" android:fillColor="#FFFFFFFF" />
+  <path android:pathData="M0,8.57h60v4.49h-60Z" android:fillColor="#FFCC0001" />
+  <path android:pathData="M0,12.86h60v4.49h-60Z" android:fillColor="#FFFFFFFF" />
+  <path android:pathData="M0,17.14h60v4.49h-60Z" android:fillColor="#FFCC0001" />
+  <path android:pathData="M0,21.43h60v4.49h-60Z" android:fillColor="#FFFFFFFF" />
+  <path android:pathData="M0,25.71h60v4.49h-60Z" android:fillColor="#FFCC0001" />
+  <path android:pathData="M0,30h60v4.49h-60Z" android:fillColor="#FFFFFFFF" />
+  <path android:pathData="M0,34.29h60v4.49h-60Z" android:fillColor="#FFCC0001" />
+  <path android:pathData="M0,38.57h60v4.49h-60Z" android:fillColor="#FFFFFFFF" />
+  <path android:pathData="M0,42.86h60v4.49h-60Z" android:fillColor="#FFCC0001" />
+  <path android:pathData="M0,47.14h60v4.49h-60Z" android:fillColor="#FFFFFFFF" />
+  <path android:pathData="M0,51.43h60v4.49h-60Z" android:fillColor="#FFCC0001" />
+  <path android:pathData="M0,55.71h60v4.49h-60Z" android:fillColor="#FFFFFFFF" />
+  <path android:pathData="M0,0h34v34.3h-34Z" android:fillColor="#FF010066" />
+  <path android:pathData="M4,17a10,10 0 1 0 20,0a10,10 0 1 0 -20,0Z" android:fillColor="#FFFFCC00" />
+  <path android:pathData="M8.5,17a8.5,8.5 0 1 0 17,0a8.5,8.5 0 1 0 -17,0Z" android:fillColor="#FF010066" />
+  <path android:pathData="M25,10L25.7,13.93L28.04,10.69L26.96,14.54L30.47,12.64L27.84,15.63L31.82,15.44L28.15,17L31.82,18.56L27.84,18.37L30.47,21.36L26.96,19.46L28.04,23.31L25.7,20.07L25,24L24.3,20.07L21.96,23.31L23.04,19.46L19.53,21.36L22.16,18.37L18.18,18.56L21.85,17L18.18,15.44L22.16,15.63L19.53,12.64L23.04,14.54L21.96,10.69L24.3,13.93Z" android:fillColor="#FFFFCC00" />
+</vector>

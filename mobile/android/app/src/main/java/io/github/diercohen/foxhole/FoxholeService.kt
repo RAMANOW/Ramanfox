@@ -17,6 +17,7 @@ import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import hev.htproxy.TProxyService
 import java.io.File
+import org.json.JSONObject
 import kotlin.concurrent.thread
 
 /**
@@ -25,6 +26,13 @@ import kotlin.concurrent.thread
  * holds Android's VPN in whole-system mode: every app's connections go into a tunnel (hev-socks5-tunnel) that hands
  * them to the proxy, by name (its DNS answers with stand-in addresses), but this app's own, the proxy's way out.
  */
+/**
+ * The notification's words, as the core says them (node/main.mjs push): its title and text, whether it's paused
+ * (Resume in place of Pause), and when the location in use got blocked here, a button to the one that works
+ * (`switchTo`, its code, and its words).
+ */
+data class Shade(val title: String, val text: String, val paused: Boolean, val switchTo: String? = null, val switchLabel: String? = null)
+
 class FoxholeService : VpnService() {
   private var tun: ParcelFileDescriptor? = null
 
@@ -39,6 +47,7 @@ class FoxholeService : VpnService() {
         thread { tunnelOn(id, port, skip, only) }
       }
       PAUSE, RESUME, DISCONNECT -> Core.send("""{"t":"$action"}""") // the notification's buttons: the core does them
+      SWITCH -> intent.getStringExtra("code")?.let { Core.send(JSONObject().put("t", "switch").put("code", it).toString()) }
     }
     if (intent?.action != VPN_ON) idle()
     return START_NOT_STICKY
@@ -61,6 +70,8 @@ class FoxholeService : VpnService() {
    */
   @Synchronized
   private fun tunnelOn(id: Int, port: Int, skip: List<String>, only: List<String>) {
+    // turned off since it was asked (the core gave up on it, vpnOff): it doesn't come up after all, unknown to it
+    if (id < stoppedAt) return Core.fail(id, "turned off meanwhile").also { idle() }
     try {
       tunnelOff()
       val builder = Builder()
@@ -77,7 +88,7 @@ class FoxholeService : VpnService() {
       val allowed = (only - packageName).count { pkg -> installed { builder.addAllowedApplication(pkg) } }
       if (allowed == 0) for (pkg in skip + packageName) installed { builder.addDisallowedApplication(pkg) }
       if (Build.VERSION.SDK_INT >= 29) builder.setMetered(false) // as metered as the network under it (Android 10+)
-      val fd = builder.establish() ?: error("Android didn't let Raman Fox start its VPN")
+      val fd = builder.establish() ?: error("Android didn't let Foxhole start its VPN") // shown as Raman Fox (Words.tr)
       val config = File(filesDir, "tunnel.yml").apply { writeText(tunnelConfig(port)) }
       // the tunnel uses the descriptor but leaves closing it to us (tunnelOff)
       if (!TProxyService.TProxyStartService(config.path, fd.fd)) {
@@ -135,11 +146,17 @@ class FoxholeService : VpnService() {
     PendingIntent.getActivity(this, 0, Intent(this, FoxholeActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP), PendingIntent.FLAG_IMMUTABLE)
 
   private fun notification(): Notification {
-    getSystemService(NotificationManager::class.java)
-      .createNotificationChannel(NotificationChannel(CHANNEL, "Connection", NotificationManager.IMPORTANCE_LOW))
     val w = Status.words(this)
-    val (title, text, paused) = note ?: Triple("Raman Fox", w.getString(R.string.starting), false)
+    // its name in Android's settings, in Foxhole's language (made again, it's renamed)
+    getSystemService(NotificationManager::class.java)
+      .createNotificationChannel(NotificationChannel(CHANNEL, w.getString(R.string.channel), NotificationManager.IMPORTANCE_LOW))
+    val n = note ?: Shade(w.getString(R.string.app_name), w.getString(R.string.starting), false)
     val button = { action: String -> PendingIntent.getService(this, 1, Intent(this, FoxholeService::class.java).setAction(action), PendingIntent.FLAG_IMMUTABLE) }
+    // the location in use got blocked here: a button to the one that works (its own request code, as its intent has the code)
+    val switch = n.switchTo?.let {
+      PendingIntent.getService(this, 2, Intent(this, FoxholeService::class.java).setAction(SWITCH).putExtra("code", it), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+    }
+    val (title, text, paused) = Triple(n.title, n.text, n.paused)
     return NotificationCompat.Builder(this, CHANNEL)
       .setSmallIcon(R.drawable.ic_notify)
       .setColor(0xFFFF7A1A.toInt())
@@ -148,6 +165,7 @@ class FoxholeService : VpnService() {
       .setOngoing(true)
       .setShowWhen(false)
       .setContentIntent(openApp())
+      .apply { if (switch != null) addAction(0, n.switchLabel ?: n.switchTo, switch) }
       .addAction(0, w.getString(if (paused) R.string.resume else R.string.pause), button(if (paused) RESUME else PAUSE))
       .addAction(0, w.getString(R.string.disconnect), button(DISCONNECT))
       .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
@@ -161,13 +179,14 @@ class FoxholeService : VpnService() {
     private const val DISCONNECT = "disconnect"
     private const val PAUSE = "pause"
     private const val RESUME = "resume"
+    private const val SWITCH = "switch"
 
     @Volatile private var running: FoxholeService? = null
     /** The notification's title, text and whether it's paused (Resume in place of Pause); null when not connected or paused. */
-    @Volatile private var note: Triple<String, String, Boolean>? = null
+    @Volatile private var note: Shade? = null
 
-    /** Connected or paused (`what`: the notification's title, text and whether paused), or neither. */
-    fun keep(ctx: Context, what: Triple<String, String, Boolean>?) {
+    /** Connected or paused (`what`: the notification, Shade), or neither. */
+    fun keep(ctx: Context, what: Shade?) {
       note = what
       val service = running
       when {
@@ -185,7 +204,12 @@ class FoxholeService : VpnService() {
           .putStringArrayListExtra("skip", skip).putStringArrayListExtra("only", only),
       )
 
-    fun vpnOff() {
+    /** The core's last vpnStop (its ask's id): a start it asked for before that doesn't come up after it (tunnelOn). */
+    @Volatile private var stoppedAt = 0
+
+    /** Whole-system mode off: the core's ask `id`. */
+    fun vpnOff(id: Int) {
+      stoppedAt = maxOf(stoppedAt, id)
       running?.apply {
         tunnelOff()
         show()
@@ -194,7 +218,10 @@ class FoxholeService : VpnService() {
 
     /**
      * hev-socks5-tunnel's settings: TCP to the proxy over SOCKS5, and UDP by its UDP ASSOCIATE (the proxy carries what
-     * the VPN takes: calls), DNS answered in the tunnel itself.
+     * the VPN takes: calls), DNS answered in the tunnel itself. A TCP connection that says nothing is left open for two
+     * hours, as a router leaves one: the tunnel's own time for it is 5 minutes (tcp-read-write-timeout: set to 20 s, it
+     * closed Android's push connection after 20), which an app waiting for its messages is silent for longer than. The
+     * VPN's own servers still close a silent one at 4.5 minutes (proxy.ts): this is for what goes direct.
      */
     private fun tunnelConfig(port: Int) = """
       |tunnel:
@@ -213,6 +240,7 @@ class FoxholeService : VpnService() {
       |  cache-size: 10000
       |misc:
       |  task-stack-size: 81920
+      |  tcp-read-write-timeout: 7500000
       |  log-file: stderr
       |  log-level: warn
       |""".trimMargin()

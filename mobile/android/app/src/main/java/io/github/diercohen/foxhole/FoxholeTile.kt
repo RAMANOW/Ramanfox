@@ -10,7 +10,6 @@ import android.os.Handler
 import android.os.Looper
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
-import java.io.File
 
 /**
  * The Quick Settings tile: Foxhole on or off at a tap, as the window's power button does (mobile/node/main.mjs "tile"),
@@ -30,7 +29,7 @@ class FoxholeTile : TileService() {
   override fun onClick() {
     val s = Status.read(this)
     if (s.on || s.busy) return Core.send("""{"t":"disconnect"}""") // on: the core is running
-    if (!s.signedIn || (wholeSystem() && VpnService.prepare(this) != null)) return openApp()
+    if (!s.signedIn || VpnService.prepare(this) != null) return openApp() // connecting is always whole system (main.mjs whole())
     Core.start(this)
     Core.send("""{"t":"tile"}""")
     qsTile?.apply {
@@ -39,9 +38,6 @@ class FoxholeTile : TileService() {
       updateTile()
     }
   }
-
-  /** The mode last picked in the window is whole system (main.mjs MODE: "global", or nothing picked yet). */
-  private fun wholeSystem() = File(filesDir, "home/mode").let { !it.isFile || it.readText() == "global" }
 
   private fun openApp() {
     val open = Intent(this, FoxholeActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)

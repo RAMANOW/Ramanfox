@@ -5,12 +5,14 @@ import { hostname } from "node:os";
 import { readFile } from "node:fs/promises";
 import { findAccount, openBrowser, macApp } from "./dist/profile.js";
 import { fetchServerList } from "./dist/serverlist.js";
-import { Connection, RELAY_CODE } from "./dist/connection.js";
-import { FirefoxAuth, StaticAuth, destroyToken } from "./dist/auth.js";
+import { Connection, RELAY_CODE, CONNECT_LIMIT_MS, timeUp, unlessStopped } from "./dist/connection.js";
+import { FirefoxAuth, FxaError, StaticAuth, destroyToken, fetchAvatar } from "./dist/auth.js";
 import { askAgain, askTv, findTvs, parseTvLink, sendToTv, waitForSignIn, TV_PORT } from "./dist/tvpair.js";
 import { qrSvgPath } from "./dist/qr.js";
 import { SHARE_PORT, serveShare, shareData, shareLink, parseShared, sharedWhat, importPlan } from "./dist/share.js";
 import { newNotice, noticeShown, onHot, refreshHot } from "./dist/hot.js";
+import { newsLink, newsState, onNews, postImages, postList, postSeen, refreshNews } from "./dist/news.js";
+import { badgeClicked, badges, badgesSeen } from "./dist/badges.js";
 import { AlreadySignedIn, FIREFOX, LOW_DATA, authFor, loadAccounts, peekFirefox, saveAccounts, signOut, takeSent, withFirefox, withOwn, withSent, without } from "./dist/accounts.js";
 import { fetchEntitlement, fetchUsage } from "./dist/guardian.js";
 import { GuardianError, GuardianBlocked, GUARDIAN_HOST, useRelay } from "./dist/guardian.js";
@@ -20,12 +22,15 @@ import { network, publicIp, lanIp, firewallHint } from "./dist/netinfo.js";
 import { helperFor, helperInstalled, helperReady } from "./dist/helper.js";
 import { loadSettings, saveSettings, proxyHost, validPort, loginFor, telegramLink, onJoin, ruleable, withNetRule, withHidden } from "./dist/settings.js";
 import { startTokenReceiver, loadSavedToken, saveToken, forgetToken, tokenProblem } from "./dist/tokenserver.js";
-import { startProxy, onProxyWarning, checkSite, checkVpn, netState, onNetState, reach, watchReach, NET_CUT } from "./dist/proxy.js";
+import { startProxy, onProxyWarning, onServerTrouble, checkSite, checkVpn, VpnCheckError, netState, onNetState, reach, watchReach, NET_CUT } from "./dist/proxy.js";
+import { ServerCheck, sortLocations, FASTEST_CODE } from "./dist/servercheck.js";
 import { startSmartDns, smartDnsHost, smartDnsProblem } from "./dist/smartdns.js";
 import { startGateway } from "./dist/gateway.js";
 import { log, logLines, onLog } from "./dist/log.js";
-import { useSplit, splitSummary, parseRule, parseSite, appOf, wayOf, hits, recentSites, SMART } from "./dist/split.js";
-import { traffic, runsOut, sizeOf } from "./dist/traffic.js";
+import { useSplit, splitSummary, parseRule, parseSite, appOf, wayOf, hits, recentSites, countryOf, withCountry, smartHits } from "./dist/split.js";
+import { useBlocker, blockerOf, refreshBlocker, onBlockerChange, listState, LIST_IDS } from "./dist/blocker.js";
+import { useYoutube, onYoutubeNotice, forgetRefusers } from "./dist/youtube.js";
+import { traffic, runsOut, sizeOf, setCounting, forget as forgetTraffic } from "./dist/traffic.js";
 import { knownBlocked, sanctioned, verdictOf, verdictText, tryText, wantOf } from "./dist/smart.js";
 import { listApps } from "./dist/apps.js";
 import { GlobalSession, sudoPriv, adminPriv, isPrivileged, validateSudo, sudoUsesTouchId, touchIdSudo, ensureTun2socks, dialHost, otherVpn } from "./dist/global.js";
@@ -36,20 +41,26 @@ import { relayCheck, relayTest, relayStats, onRelayNotice, onRelaySplit } from "
 import { updateWays } from "./dist/ways.js";
 import { caTrusted, setCaTrust, envLines } from "./dist/catrust.js";
 import { loadCa } from "./dist/mitm.js";
+import { motionView, withEnv, withChoice, withNoticeSeen, systemWas } from "./dist/motion.js";
 
 const SYNC = "about:preferences#sync"; // Firefox's own sign-in: the VPN needs the browser signed in, not a website
 const flip = (v) => (v === "vpn" ? "direct" : "vpn");
 const label = (c) => countryName(c.code, c.name);
 /** The Relay "location", first in the list once a relay is set up: the web through the user's own Apps Script (relaymode.ts). */
 const RELAY_ROW = { code: RELAY_CODE, name: "Relay", locked: false, available: true, servers: [] };
-/** No relay on an iPhone (not there yet): it's never set up there, so it carries nothing and isn't offered. */
-const NO_RELAY = process.platform === "ios";
+/**
+ * "Fastest here", under the relay: whichever location answers here quickest, picked as it connects (servercheck.ts
+ * quickest), and again by itself if that one's blocked here later (#serverTrouble).
+ */
+const FASTEST_ROW = { code: FASTEST_CODE, name: "Fastest here", locked: false, available: true, servers: [] };
+/** A connect to "Fastest here" whose pick is blocked here tries the next quickest, this many in all. */
+const FASTEST_TRIES = 3;
+/** Whether the account's turned on Firefox's VPN since, asked as the window's come back to (backInView): this far apart at least. */
+const ENTITLED_GAP_MS = 15_000;
 // Smart DNS (smartdns.ts) needs ports 53, 443 and 80, which a phone's apps can't have
 const SMART_DNS = ["darwin", "win32", "linux"].includes(process.platform);
 // ponytail: a Mac's until it's proven on a phone. Linux needs net.ipv4.ip_forward and FORWARD rules (ufw, Docker), Windows netsh forwarding and WIN_ALLOWED.
 const GATEWAY = process.platform === "darwin";
-/** Split tunneling by app: a computer's proxy finds each connection's app (apps.ts), Android's VPN leaves apps out or takes only some; iOS can't tell apps apart. */
-const APPS = process.platform !== "ios";
 
 /** Data left, as the window shows it. */
 const usageView = (u) =>
@@ -73,6 +84,9 @@ export class Controller extends EventEmitter {
   #port = this.#settings.port;
   #conn = null;
   #countries = [];
+  #servers = new ServerCheck(() => this.#changed()); // which of the countries' servers answer on this network (servercheck.ts)
+  #newsFailed = false; // the news couldn't be told (#news): said once in the log
+  #serversWhere; // the network they were looked at on: its name and this device's address on it
   #blocked = 0; // times vpn.mozilla.org was found blocked here: the window says so (with the relay's setup) as it goes up
   #blockedRegion = false; // the last time, it answered 451: Mozilla refuses this country
   #blockedHost = GUARDIAN_HOST; // the last time's: vpn.mozilla.org, or another of Mozilla's (its account server, the server list)
@@ -90,7 +104,10 @@ export class Controller extends EventEmitter {
   #tun2socksPath = null;
   #busy = false;
   #connecting = null; // the country being connected to
-  // Connect pressed with no internet: { code, why: "offline" | "cut" (only Iran's own sites open), tries: Try again's
+  #connectStop = null; // a connect under way: its AbortController (cancelConnect, its time up)
+  #connectRun = null; // and its promise, settled once it's over
+  #connectLimit = CONNECT_LIMIT_MS;
+  // Connect pressed with no internet: { code, why: "offline" | "cut" (only the country's own sites open), tries: Try again's
   // that found it still so, quiet: not to bring the window up (a start at login), id }. It connects by itself once the
   // internet's back, as it was asked (#again), till it's cancelled.
   #offline = null;
@@ -101,17 +118,21 @@ export class Controller extends EventEmitter {
   #lost = null; // connected, but the internet's gone ("offline") or abroad's cut off ("cut"): it carries on by itself once it's back
   #globalDown = false; // whole-system mode's session says the network's down
   #netWatch = null; // the looks at the network (proxy.ts watchReach) while something waits for it
-  #message = null; // { tone: info | ok | warn | error, text, id }
+  // { tone: info | ok | warn | error, text, line, id, act }; act, what its button does: { kind: "connect", code, from }
+  // (a location that works here, `from` the one blocked), { kind: "relay" } or { kind: "setupRelay" } (none works here)
+  #message = null;
+  #viaFastest = false; // connected through "Fastest here": blocked here later, it moves on by itself
+  #troubleRun = null; // a look at the server in use, its connections failing (#serverTrouble)
   #notice = null; // { text, id }: the window shows it as an alert (an account already on the list)
   #auth = { stage: "checking" };
   #email = null;
   #net; // undefined: not read yet
   #netPaused = null; // the location a network's rule paused (Settings → On this network), connected again on leaving it
   #ip; // undefined: checking
-  #ipNote = "";
   #netSeq = 0; // drops answers from an older check
   #pw = null; // the administrator password popup: { error, checking, for: global | trust | untrust }
-  #trustAsk = false; // the window asks to trust foxhole's certificate (relay mode)
+  #trustAsk = false; // the window asks to trust foxhole's certificate: "relay" (relay mode) or "youtube" (Shield's YouTube switch)
+  #trustFor = "relay"; // what the last ask was for: what trusting it does, said once it's done
   #caOk; // whether this computer trusts it; undefined: not checked yet
   #fwHint = null;
   #smartDns = null; // the home's DNS server, while Settings has it on and the account's signed in (smartdns.ts)
@@ -125,6 +146,9 @@ export class Controller extends EventEmitter {
   #routerNeedsHelper = false; // Smart DNS is on, but the network helper it needs for the router isn't set up yet
   #settingsNote = null;
   #splitNote = null;
+  #shieldNote = null;
+  #countPaused = false; // the Data sheet's Usage monitor, off till Foxhole restarts (its settings' countSites: for good)
+  #motionSystem = null; // whether the system asks for less motion, as the screens last said (motionEnv); null: not yet this run
   #apps = []; // split tunneling's apps to pick from: [{ id, name }] (on Android the id is its package)
   #appsLoading = false; // being looked up: the picker says so, not "no apps"
   #icons = new Map(); // their icons, by id: data: URLs (null: none), asked for by the window apart from the state (appIcons)
@@ -133,9 +157,13 @@ export class Controller extends EventEmitter {
   #receiver = null;
   #accounts = loadAccounts(); // accounts.js: the list, and the one in use
   #gen = 0; // the account choice's: a change ends the sign-in's wait, which starts over with the new one
+  #waits = new Set(); // those waits' looks (#until), each taken at once as the choice changes
   #signing = null; // the sign-in under way
   #tokenSource = null; // the account in use's token source
+  #afterToken = null; // a connect Mozilla's refusal of the VPN's token stopped: asked for again once a new one's in (#signIn)
+  #tokenRetry = false; // that connect, under way: refused again, it's said rather than tried again
   #entitled = null; // whether the account in use may use the VPN (null: not known yet)
+  #entitledAt = 0; // when Mozilla was last asked (backInView: not again so soon)
   #switchTo = null; // an account picked (useAccount), until it's signed in with
   #switched = 0; // counts the switches done: the window closes Settings on each
   #unentitledAsk = 0; // counts the times it's found not to: each shows the window's how-to again
@@ -154,9 +182,18 @@ export class Controller extends EventEmitter {
   #shareRelay = false; // its link carries the relay too
   #shareError = null; // why the page couldn't be served
   #shareQr = null; // { url, qr }: its QR code, drawn once per link
+  #phoneApk; // phoneapk.js: Foxhole for Android, got for a phone (a computer's; null on a phone)
+  #phone = null; // "Foxhole on your phone" (phoneOpen): its page on the local network, while it's open: a promise of its server
+  #phoneError = null; // why the page couldn't be served
+  #phoneQr = null; // { url, qr }: its QR code, drawn once per address
+  #phoneFw = null; // a computer's firewall is on (Linux): the commands that let the phone in (netinfo.ts firewallHint)
+  #wordsFor; // (lang) => a t`…` tag in that language (fa.js foxholeWords, from main.js): a page's words
   #tvsFound = []; // the TVs found waiting on this device's network (tvFind), for a code typed
   #firefoxEmail = null; // Firefox's sign-in's, once read (peekFirefox: where reading it asks nothing)
   #others = new Map(); // an account's id → { usage, error }: the data left of those not in use (refreshAccounts)
+  // the accounts' pictures (Mozilla's profile) by email, lowercase: data: URLs (null: none, or being looked up), asked
+  // for by the window apart from the state (avatars). By email, not id: Firefox's sign-in can change to another account
+  #avatars = new Map();
   #openSignIn; // opens Foxhole's own Mozilla sign-in: the desktop's window (gui/signinwindow.js), the phone's page
   #updates; // updater.js: a new version of the app
   /**
@@ -167,14 +204,21 @@ export class Controller extends EventEmitter {
    */
   #android;
 
-  constructor({ copy, updates, android = null, openSignIn = null, fileIcon = null }) {
+  /** `connectLimit`: the longest a connect goes on, in ms (CONNECT_LIMIT_MS; tests: less). */
+  constructor({ copy, updates, android = null, openSignIn = null, fileIcon = null, phoneApk = null, words = null, connectLimit = CONNECT_LIMIT_MS }) {
     super();
+    this.#connectLimit = connectLimit;
     this.#fileIcon = fileIcon;
     this.#copy = copy;
     this.#updates = updates;
+    this.#phoneApk = android ? null : phoneApk; // a phone gives its own APK (Share Foxhole)
+    this.#wordsFor = words;
     this.#android = android;
     this.#openSignIn = openSignIn ?? android?.openSignIn ?? null;
     this.#firefoxEmail = peekFirefox();
+    // the internet's there, but nothing gets through the server in use: here, not in start(), as it's only for a
+    // connection, and a connect needs no start
+    onServerTrouble(() => void this.#serverTrouble());
   }
 
   #network = () => (this.#android?.network ?? network)();
@@ -184,6 +228,14 @@ export class Controller extends EventEmitter {
   async start({ connect = false, global = false } = {}) {
     useRelay(this.#relay()); // where vpn.mozilla.org is blocked, relay Guardian's control calls (httprelay.ts)
     useSplit(() => this.#settings.split); // live: a change applies to the next connection
+    setCounting(this.#settings.countSites !== false); // the Data sheet's Usage monitor, unless it's off for good
+    useBlocker(() => blockerOf(this.#settings.blocker)); // Shield's, live too
+    onBlockerChange((written) => (written && this.#global?.blockerChanged?.(), this.#changed())); // macOS's DNS relay reads a new list
+    void refreshBlocker(); // lists missing or old: directly till connected, then through the VPN
+    setInterval(() => void refreshBlocker(), 6 * 3600_000).unref();
+    // YouTube's ads (youtube.ts): never a TV's, and only once this device trusts Foxhole's certificate
+    useYoutube(() => !this.#android?.tv && !!blockerOf(this.#settings.blocker).youtube, () => this.#caOk === true);
+    onYoutubeNotice((msg) => this.#say("warn", msg));
     onLog(() => this.emit("log", logLines[logLines.length - 1]));
     onProxyWarning((msg) => this.#say("error", `proxy: ${msg}`));
     // the VPN's connections fail for the network (cut off, offline): connected, the orb says so till it's back (#lose)
@@ -196,6 +248,8 @@ export class Controller extends EventEmitter {
     onRelaySplit((split) => this.#saveSplit(split)); // a bot-check page's "Open it directly"
     onHot(() => this.#changed()); // its notice, for the window to show
     void refreshHot(); // the network's newest fixes (hot.ts), before Mozilla's hosts are needed
+    onNews(() => this.#changed()); // a post to bring up, and Settings → News
+    void refreshNews(); // Foxhole's news (news.ts), as hot.json comes
     void this.#caTrusted().then((ok) => ((this.#caOk = ok), this.#changed()));
     const list = this.reloadList(); // needs no login: ready once the sign-in is
     this.#refreshNet();
@@ -207,6 +261,10 @@ export class Controller extends EventEmitter {
         const was = lan;
         lan = lanIp();
         if (this.#net !== undefined && (n !== this.#net || lan !== was)) this.#refreshNet();
+        // another network blocks other servers, or none: what was heard of them was the last one's
+        const where = `${n} ${lan}`;
+        if (this.#serversWhere !== undefined && where !== this.#serversWhere) this.#servers.forget(), void this.#servers.look(this.#countries);
+        this.#serversWhere = where;
         const has = n !== null || lan !== null;
         if (has !== had) this.#netMoved(has);
         had = has;
@@ -220,7 +278,7 @@ export class Controller extends EventEmitter {
       const go = () => this.connect(code, { again: go, quiet: true }).then(() => global && this.#active && !this.#global && this.toggleGlobal());
       if (this.#listError || this.#rows().some((c) => c.code === code)) void go();
     }
-    setInterval(() => (this.#refreshUsage(), this.#entitled === false && this.#checkEntitled(false)), 3 * 60_000).unref();
+    setInterval(() => (this.#refreshUsage(), this.#avatarInUse(), this.#entitled === false && this.#checkEntitled(false)), 3 * 60_000).unref();
   }
 
   // ── No internet: a connect waits for it, a connection that lost it carries on once it's back ─────────────────────
@@ -262,15 +320,11 @@ export class Controller extends EventEmitter {
     this.#followNet();
   }
 
-  /** Before a connect while off: whether the internet's there (or can't be told). If not, the connect waits for it (#wait). */
-  async #online(code, again, quiet) {
-    const country = this.#rows().find((c) => c.code === code);
-    this.#busy = true;
-    this.#connecting = code ?? null;
+  /** Before a connect while off (part of it: busy, and stopped as it is): whether the internet's there (or can't be told). If not, the connect waits for it (#wait). */
+  async #online(code, again, quiet, signal) {
+    const country = this.#rows().find((c) => c.code === (code ?? this.#selected));
     this.#say("info", country === RELAY_ROW ? "connecting through your relay…" : country ? `connecting to ${label(country)}…` : "connecting…");
-    const r = await reach();
-    this.#busy = false;
-    this.#connecting = null;
+    const r = await unlessStopped(signal, reach());
     if (r !== "offline" && r !== "cut") return true;
     this.#wait(code, r, again, quiet);
     return false;
@@ -368,6 +422,9 @@ export class Controller extends EventEmitter {
   /** Signs in (again) with the account in use, ending a sign-in still waiting for the one before. */
   #resignIn() {
     this.#gen++;
+    // its wait ends now, not at its next look a second on: the session the sign-in page hands over is signed in with
+    // at once (its window says "Signed in" meanwhile: signinpage.js)
+    for (const look of [...this.#waits]) look();
     return (this.#signing ??= this.#signIn().finally(() => (this.#signing = null)));
   }
 
@@ -389,6 +446,7 @@ export class Controller extends EventEmitter {
       this.#auth = { stage: "ready" };
       this.#followSmartDns();
       this.#tokenSource = auth;
+      this.#avatarInUse();
       if (this.#switchTo === this.#accounts.current) {
         this.#switchTo = null;
         this.#switched++;
@@ -397,6 +455,10 @@ export class Controller extends EventEmitter {
       this.#refreshUsage();
       void this.#checkEntitled();
       this.#changed();
+      const after = this.#afterToken;
+      this.#afterToken = null;
+      // once the connect that asked for the token is over (its proxy closed)
+      if (after) void this.#until(() => !this.#busy).then(() => ((this.#tokenRetry = true), after())).finally(() => (this.#tokenRetry = false));
       return;
     }
   }
@@ -510,20 +572,23 @@ export class Controller extends EventEmitter {
     return new StaticAuth(token);
   }
 
-  /** Why Mozilla couldn't be reached, when it's the internet: "offline", "cut" (only Iran's own sites open), else null. */
+  /** Why Mozilla couldn't be reached, when it's the internet: "offline", "cut" (only the country's own sites open), else null. */
   async #netOff() {
     const r = await reach();
     return r === "offline" || r === "cut" ? r : null;
   }
 
-  /** Resolves once `ok()` holds (checked every second), or the account choice changes (`gen` given). */
+  /** Resolves once `ok()` holds (checked every second), or the account choice changes (`gen` given): then at once (#resignIn). */
   #until(ok, gen) {
     return new Promise((resolve) => {
-      const timer = setInterval(() => {
-        if (!ok() && (gen === undefined || gen === this.#gen)) return;
+      const look = () => {
+        if ((gen === undefined || gen === this.#gen) && !ok()) return;
         clearInterval(timer);
+        this.#waits.delete(look);
         resolve();
-      }, 1000);
+      };
+      const timer = setInterval(look, 1000);
+      if (gen !== undefined) this.#waits.add(look);
     });
   }
 
@@ -551,9 +616,12 @@ export class Controller extends EventEmitter {
   /**
    * Whether the account in use may use the VPN: Mozilla answers 403 until it's turned on once, in Firefox signed in to
    * it (the VPN button in the toolbar, then Get started). Not: the window shows how (`tell`: again, if it's put away).
+   * Turned on since, it's found out by the how-to's Check again, a look every 3 minutes, one as the window's come back
+   * to (backInView), and a connect (#connect: Mozilla's pass says so).
    */
   async #checkEntitled(tell = true) {
     const auth = this.#tokenSource, gen = this.#gen;
+    this.#entitledAt = Date.now();
     let ok;
     try {
       ok = !!(await fetchEntitlement(await auth.getAccessToken(AbortSignal.timeout(15_000)), AbortSignal.timeout(15_000)));
@@ -574,6 +642,16 @@ export class Controller extends EventEmitter {
   async checkEntitled() {
     await this.#checkEntitled(false);
     this.#say(this.#entitled === false ? "error" : "ok", this.#entitled === false ? "the VPN isn't turned on for this account yet" : this.#entitled ? "the VPN is turned on for this account" : "couldn't check: try again in a moment");
+  }
+
+  /**
+   * The window's come back to (focused, shown; the phone's app on screen again): an account that hadn't turned the VPN
+   * on is looked at now, as that's done in Firefox, away from here: the window's back to its colors by itself, not at
+   * the next look 3 minutes on. Not within ENTITLED_GAP_MS of the last one (a window manager that focuses what the
+   * pointer's over).
+   */
+  backInView() {
+    if (this.#entitled === false && Date.now() - this.#entitledAt >= ENTITLED_GAP_MS) void this.#checkEntitled(false);
   }
 
   // ── A sign-in from another device (tvpair.ts): a TV's way in, and a phone's or computer's other one ──────────
@@ -673,7 +751,7 @@ export class Controller extends EventEmitter {
     this.#shareRelay = relay === true;
     this.#shareError = null;
     // on Android its own APK (Core.kt), for a phone without Foxhole
-    this.#share ??= serveShare({ name: this.#deviceName(), version: VERSION, apk: process.env.FOXHOLE_APK || null }).catch((err) => {
+    this.#share ??= serveShare({ name: this.#deviceName(), version: VERSION, apk: process.env.FOXHOLE_APK || null, t: this.#words(), lang: this.#settings.lang }).catch((err) => {
       this.#share = null;
       this.#shareError = err.code === "EADDRINUSE" ? `Another app here is using Foxhole's sharing port (${SHARE_PORT}).` : err.message;
       this.#changed();
@@ -707,6 +785,49 @@ export class Controller extends EventEmitter {
       relay: this.#shareRelay && !!s.relay,
       hasRelay: !!s.relay,
     };
+  }
+
+  /**
+   * "Foxhole on your phone" opened (again: a try that failed, tried again) or closed. While it's open, the page a phone's
+   * camera opens from its QR code is on the local network (share.ts), with the Android app: the latest release's, got
+   * here by the update's ways (phoneapk.js), so the phone needs no way to GitHub of its own. The page waits while it
+   * comes; then the phone, Foxhole on it, signs in from here (tvSend), with the relay. Closed, a download under way
+   * stops, and carries on from there the next time.
+   */
+  async phoneOpen(on) {
+    if (!this.#phoneApk) return;
+    if (on !== true) {
+      const server = this.#phone; // let go of first: opened again meanwhile, it's a new one
+      [this.#phone, this.#phoneError] = [null, null];
+      this.#phoneApk.stop();
+      this.#changed();
+      return void (await server)?.close();
+    }
+    this.#phoneError = null;
+    void firewallHint(SHARE_PORT).then((hint) => ((this.#phoneFw = hint), this.#changed()), () => {});
+    this.#phone ??= serveShare({ name: this.#deviceName(), apk: () => this.#phoneApk.now(), computer: true, t: this.#words(), lang: this.#settings.lang }).catch((err) => {
+      this.#phone = null;
+      this.#phoneError = err.code === "EADDRINUSE" ? `Another app here is using Foxhole's sharing port (${SHARE_PORT}).` : err.message;
+      this.#changed();
+      return null;
+    });
+    void this.#phoneApk.get();
+    this.#changed();
+  }
+
+  /** The phone dialog's: its QR code (of the page), the Android app's download here, a firewall's commands. */
+  #phoneView() {
+    if (!this.#phone && !this.#phoneError) return null;
+    const lan = lanIp();
+    const url = lan ? `http://${lan}:${SHARE_PORT}/` : null;
+    if (this.#phoneQr?.url !== url) this.#phoneQr = { url, qr: url && qrSvgPath(url) };
+    const { file, ...apk } = this.#phoneApk.now();
+    return { error: this.#phoneError, host: lan, url, qr: this.#phoneQr.qr, apk: { ...apk, ready: !!file }, fw: this.#phoneFw };
+  }
+
+  /** The words of a page this app serves (share.ts), in Settings → Language; English where main.js gave none (a phone's). */
+  #words() {
+    return this.#wordsFor?.(this.#settings.lang ?? "en");
   }
 
   /** What importing a shared settings link would change here (share.ts), a line each, to show first; throws if it isn't one. */
@@ -791,7 +912,7 @@ export class Controller extends EventEmitter {
       }
       if (!tvs.length) throw new Error("Nothing is waiting on this network. Is the other device on the same Wi-Fi, showing its code?");
     }
-    // the settings' own relay (an iPhone can't use one, but can hand one on)
+    // the settings' own relay
     const relay = this.#settings.relay ?? null;
     // the sign-in, made only when a TV takes one: a VPN-only refresh token of its own, and its first token (auth.ts)
     let account = null;
@@ -896,8 +1017,9 @@ export class Controller extends EventEmitter {
     if (id === was) void this.#resignIn();
   }
 
-  /** The data left of the accounts not in use (the one in use's comes with its passes): when Settings opens. */
+  /** The data left of the accounts not in use (the one in use's comes with its passes), and their pictures: when Settings opens. */
   refreshAccounts() {
+    this.#avatarInUse();
     for (const id of this.#ids()) {
       if (id === this.#accounts.current) continue;
       if (id === FIREFOX) this.#firefoxEmail = findAccount()?.email ?? this.#firefoxEmail; // on the list: reading it was allowed
@@ -906,9 +1028,10 @@ export class Controller extends EventEmitter {
         this.#others.set(id, { usage: null, error: "signed out" });
         continue;
       }
+      const email = id === FIREFOX ? this.#firefoxEmail : this.#accounts.own.find((x) => x.uid === id)?.email;
       void auth
         .getAccessToken(AbortSignal.timeout(15_000))
-        .then((token) => fetchUsage(token, AbortSignal.timeout(15_000)))
+        .then((token) => (this.#loadAvatar(email, async () => token), fetchUsage(token, AbortSignal.timeout(15_000))))
         .then(
           (usage) => this.#others.set(id, { usage, error: null }),
           (err) => this.#others.set(id, { usage: this.#others.get(id)?.usage ?? null, error: err.errno === 110 ? "signed out" : "couldn't check" }),
@@ -954,6 +1077,30 @@ export class Controller extends EventEmitter {
     });
   }
 
+  /**
+   * The account in use's picture, till Mozilla's answered: once it's signed in with, and every 3 minutes (where Mozilla's
+   * blocked, the first look often goes before Firefox VPN is connected, which is the way through).
+   */
+  #avatarInUse() {
+    const auth = this.#tokenSource;
+    if (this.#auth.stage === "ready" && auth) this.#loadAvatar(this.#email, () => auth.getAccessToken(AbortSignal.timeout(15_000)));
+  }
+
+  /** An account's picture, looked up once with a token from `token()`: again only where Mozilla didn't answer. */
+  #loadAvatar(email, token) {
+    const key = email?.toLowerCase();
+    if (!key || this.#avatars.has(key)) return;
+    this.#avatars.set(key, null); // one look at a time
+    token()
+      .then((t) => fetchAvatar(t, AbortSignal.timeout(30_000)))
+      .then((url) => url && (this.#avatars.set(key, url), this.#changed()), () => this.#avatars.delete(key));
+  }
+
+  /** The accounts' pictures known so far: { email: data: URL }. Apart from the state, which goes to the window every second. */
+  avatars() {
+    return Object.fromEntries([...this.#avatars].filter(([, url]) => url));
+  }
+
   /** The account in use has less than LOW_DATA left (and the warning wasn't put away this month): offer another. */
   #low() {
     const u = this.#conn?.usage;
@@ -961,6 +1108,24 @@ export class Controller extends EventEmitter {
     if (this.#auth.stage !== "ready" || !u || u.unlimited || u.remaining >= LOW_DATA) return null;
     if (this.#accounts.lowSeen[id] === (u.reset?.toISOString() ?? "")) return null;
     return { email: this.#email, left: gb(u.remaining) };
+  }
+
+  /**
+   * The Locations are on screen (the window shown, their sheet opened): which of their servers answer here, looked at
+   * again if the last look is older than 10 minutes (servercheck.ts STALE_MS); `force` (their head's button): at once.
+   */
+  checkServers(force) {
+    void this.#servers.look(this.#countries, force === true);
+  }
+
+  /**
+   * How the Locations are listed (servercheck.ts LocSort): "speed", the default, the quickest here first (their servers
+   * looked at now, unless that's been done in the last 10 minutes); "free" (Firefox's way, free ones first); or "name".
+   */
+  async setSort(by) {
+    if (by !== "free" && by !== "name" && by !== "speed") return;
+    await this.#changeSetting({ sort: by === "speed" ? undefined : by }); // the default: no key
+    if (by === "speed") this.checkServers();
   }
 
   /** The locations, loaded again (one load at a time: the window's Try again, the internet back, a connect that needs them). */
@@ -973,7 +1138,9 @@ export class Controller extends EventEmitter {
     this.#changed();
     try {
       this.#countries = order(await fetchServerList());
-      if (!this.#rows().some((c) => c.code === this.#selected)) this.#selected = this.#countries.find((c) => !c.locked && c.available)?.code ?? null;
+      // none picked yet (or one that's gone from the list): "Fastest here", which goes where it works
+      if (!this.#rows().some((c) => c.code === this.#selected)) this.#selected = this.#countries.length ? FASTEST_CODE : null;
+      void this.#servers.look(this.#countries); // which answer here, for the Locations to say
     } catch (err) {
       this.#saysBlocked(err); // with no relay set: the window offers one
       this.#listError = `server list failed: ${err.message}`;
@@ -1002,7 +1169,6 @@ export class Controller extends EventEmitter {
     void publicIp(proxy, 3, country === RELAY_ROW).then((ip) => {
       if (seq !== this.#netSeq) return;
       this.#ip = ip;
-      this.#ipNote = country === RELAY_ROW ? "Google's · sites can still see yours" : country ? `VPN · ${label(country)}` : "not via Foxhole";
       this.#changed();
     });
   }
@@ -1010,6 +1176,15 @@ export class Controller extends EventEmitter {
   /** The proxy into the VPN, once connected: for downloads (GitHub can be slow or blocked where the user is). */
   via() {
     return this.#proxy && this.#active ? { host: dialHost(this.#host), port: this.#proxy.port } : undefined;
+  }
+
+  /**
+   * The same for the window's own frames (a post's video: videoframes.js), at the proxy's port for them, where YouTube
+   * comes as it is though Shield's YouTube switch is on (proxy.ts startProxy's `own`). None while the VPN's off, or
+   * where the proxy has no such port.
+   */
+  frameVia() {
+    return this.#proxy?.own && this.#active ? { host: "127.0.0.1", port: this.#proxy.own } : undefined;
   }
 
   /**
@@ -1034,85 +1209,206 @@ export class Controller extends EventEmitter {
   /**
    * Connects to `code`. `how.again`: how this connect is asked for once more (pick(), the phone's): with it, a connect
    * while off looks at the network first, and with no internet waits for it (the window says so), then connects by
-   * `again`; `how.quiet`: the window isn't brought up meanwhile (a start at login).
+   * `again`; `how.quiet`: the window isn't brought up meanwhile (a start at login). Busy all along, but stopped by
+   * cancelConnect (the orb's Cancel, Disconnect), and by itself after connectLimit, whatever it's waiting for.
    */
   async connect(code = this.#selected, how = null) {
-    if (this.#busy || !this.#conn) return;
+    if (this.#busy || this.#connectRun || !this.#conn) return;
+    const stop = new AbortController();
+    const limit = setTimeout(() => stop.abort(timeUp()), this.#connectLimit);
+    let over = () => {};
+    this.#connectRun = new Promise((r) => (over = r));
+    this.#connectStop = stop;
+    this.#busy = true;
+    this.#connecting = code ?? this.#selected ?? null;
+    let relay = null;
+    try {
+      relay = await this.#connect(code, how, stop.signal);
+    } finally {
+      clearTimeout(limit);
+      this.#busy = false;
+      this.#connecting = null;
+      this.#connectStop = this.#connectRun = null;
+      this.#refreshNet();
+      this.#changed();
+      over();
+    }
+    // Settings saved another relay while this ran (its fields save as they're typed): relay mode follows it now
+    if (relay && JSON.stringify(this.#relay()) !== JSON.stringify(relay)) this.#followRelay();
+  }
+
+  /** connect()'s steps, till `signal` stops them: the relay connected through, if it was one, else null. */
+  async #connect(code, how, signal) {
     const again = typeof how?.again === "function" ? how.again : null;
     const quiet = how?.quiet === true;
     const looked = !!again && !this.#skipLook && !this.#active;
     this.#skipLook = false;
-    if (looked && !(await this.#online(code, again, quiet))) return;
-    if (this.#listError && !this.#rows().some((c) => c.code === code)) await this.reloadList(); // the start found no internet: the locations come now
-    const country = this.#rows().find((c) => c.code === (code ?? this.#selected));
-    if (!country || this.#busy || !this.#conn) return;
-    const relay = country === RELAY_ROW ? this.#relay() : null;
-    this.#busy = true;
-    this.#connecting = this.#selected = country.code;
-    this.#say("info", relay ? "connecting through your relay…" : `connecting to ${label(country)}…`);
-    // between Firefox VPN and the relay: connections open now would go on the old way, so the proxy drops them
-    const switching = !!this.#active && !!relay !== !!this.#conn.relay;
+    const since = Date.now();
+    const took = () => `${((Date.now() - since) / 1000).toFixed(1)} s`;
+    const stopped = () => {
+      if (signal.aborted) throw signal.reason;
+    };
+    let step = "looking at the internet"; // what it's waiting for: the log says, should it be stopped or fail there
+    let country = null;
+    let relay = null;
+    let fastest = false; // "Fastest here": `country` is its pick
     try {
-      // Global on: the new server's IP is pinned first, or the proxy's dial to it would loop through the tunnel.
+      if (looked && !(await this.#online(code, again, quiet, signal))) return null;
+      step = "getting the locations";
+      if (this.#listError && !this.#rows().some((c) => c.code === code)) await unlessStopped(signal, this.reloadList()); // the start found no internet: the locations come now
+      country = this.#rows().find((c) => c.code === (code ?? this.#selected));
+      if (!country || !this.#conn) return null;
+      relay = country === RELAY_ROW ? this.#relay() : null;
+      fastest = country === FASTEST_ROW;
+      this.#connecting = this.#selected = country.code;
+      if (fastest) {
+        // the quickest that answers here, as last heard; none heard yet, the first a look hears
+        step = "finding the quickest location here";
+        this.#say("info", "finding the quickest location here…");
+        country = await unlessStopped(signal, this.#servers.quickest(this.#countries, [], signal));
+        if (!country) throw new VpnCheckError("none of Firefox VPN's locations answer on this network", false);
+        this.#connecting = country.code;
+      }
+      this.#say("info", relay ? "connecting through your relay…" : `connecting to ${label(country)}…`);
+      log(`connect: ${relay ? "through your relay" : `to ${country.code}${fastest ? ", the quickest here" : ""}`}${this.#active ? ` (from ${this.#active.code})` : ""}…`);
+      // between Firefox VPN and the relay: connections open now would go on the old way, so the proxy drops them
+      const switching = !!this.#active && !!relay !== !!this.#conn.relay;
+      // Global on: the new server's IP is pinned first, or the proxy's dial to it would loop through the tunnel. Once
+      // it's looked at, a stop meanwhile leaves the one in use as it was.
       const session = this.#global;
       if (relay) {
-        await relayCheck({ relay, server: null }); // it answers, before anything moves to it
-        await this.#conn.selectRelay(relay, session ? (s) => session.addServer(s) : undefined);
+        step = "checking your relay";
+        await unlessStopped(signal, relayCheck({ relay, server: null })); // it answers, before anything moves to it
+        await unlessStopped(signal, this.#conn.selectRelay(relay, async (s) => (await session?.addServer(s), stopped())));
       } else {
-        await this.#conn.currentPass(); // warm the pass; surfaces auth/quota errors now, while the relay (if on) still works
+        step = "getting a VPN pass from Mozilla";
+        const gen = this.#gen;
+        await unlessStopped(signal, this.#conn.currentPass()); // warm the pass; surfaces auth/quota errors now, while the relay (if on) still works
+        // Mozilla gave one: the VPN's turned on for this account, whatever the last look said (turned on in Firefox
+        // since). The window's back to its colors as it connects, where it stayed red, connected too, till the next look
+        if (this.#entitled !== true && gen === this.#gen) this.#setEntitled(true, false);
         // the internet through the server picked, before anything moves to it: a pass is no proof (a network that blocks
         // the VPN's servers), and the window would say connected with nothing getting through. Failing, the one in use stays.
         const conn = this.#conn;
-        await conn.selectServer(country.locked ? country : country.available ? country : null, async (s) => {
-          await session?.addServer(s);
-          await checkVpn(conn, s);
-        });
+        for (const tried = []; ; ) {
+          try {
+            await unlessStopped(
+              signal,
+              conn.selectServer(
+                country.locked ? country : country.available ? country : null,
+                async (s) => {
+                  if (!signal.aborted) step = `checking the internet through ${s.hostname}`;
+                  await session?.addServer(s);
+                  // what it found, the Locations say too: blocked here, or not
+                  await checkVpn(conn, s).then(
+                    () => this.#servers.heard(s, true),
+                    (err) => {
+                      if (err instanceof VpnCheckError) this.#servers.heard(s, err.answered);
+                      throw err;
+                    },
+                  );
+                  stopped();
+                },
+                (s) => this.#servers.answers(s), // of its servers, one that answers here
+              ),
+            );
+            break;
+          } catch (err) {
+            // "Fastest here"'s pick blocked here after all (the network changed its mind since the look): the next quickest
+            if (!fastest || !(err instanceof VpnCheckError) || err.answered || tried.push(country) >= FASTEST_TRIES) throw err;
+            const next = await unlessStopped(signal, this.#servers.quickest(this.#countries, tried, signal));
+            if (!next) throw err;
+            log(`connect: ${country.code} is blocked here; to ${next.code}, the next quickest…`);
+            country = next;
+            this.#connecting = country.code;
+            this.#say("info", `connecting to ${label(country)}…`);
+          }
+        }
       }
+      step = "starting the proxy";
       if (!this.#proxy) this.#proxy = await this.#startProxy();
       else if (switching) this.#proxy.reset();
+      stopped();
       this.#active = country;
+      this.#viaFastest = fastest;
       if (this.#global) this.#globalCountry = country;
-      saveLastCountry(country.code);
+      saveLastCountry(fastest ? FASTEST_CODE : country.code);
       this.#offline = this.#again = null; // a wait for the internet, made by another way meanwhile (the tray's)
       this.#followNet();
+      log(`connect: connected in ${took()}`);
       this.#say("ok", relay ? "connected through your relay" : "connected");
+      void refreshBlocker(); // a list that didn't come directly comes through the VPN now
       if (relay) void this.#askTrust();
       else this.#refreshUsage();
-    } catch (err) {
-      if (err.code === "EADDRINUSE") this.#say("error", `port ${this.#port} is in use by another app (a VPN or proxy?) — quit it, or pick another port in Settings`);
-      else if (relay) this.#say("error", err.message);
-      else if (err instanceof GuardianError && err.status === 401) {
-        forgetToken(); // so the next start asks for a new one
-        this.#say("error", "token rejected (expired) — quit and open Foxhole again to get a new one");
-      } else if (err instanceof GuardianError && err.status === 403) {
-        this.#setEntitled(false, true);
-        this.#say("error", "this account hasn't turned on Firefox's VPN yet");
+    } catch (thrown) {
+      if (signal.aborted && !signal.reason?.limit) {
+        // the orb's Cancel, or Disconnect: a connection there was before (a switch's) carries on
+        log(`connect: cancelled after ${took()}, while ${step}`);
+        this.#say("info", "cancelled");
       } else {
-        const blocked = this.#saysBlocked(err);
-        // fetch's own message is just "fetch failed"; the network reason is in its cause
-        const cause = err.cause;
-        const hint = this.#rows()[0] === RELAY_ROW ? " · or pick Relay, first in Locations" : "";
-        this.#say("error", `connect failed: ${err.message}${cause ? ` (${cause.code ?? cause.message})` : ""}${hint}`);
-        const id = this.#message.id;
-        // why, when it's the network (nothing said since): a connect that looked first waits for it, as one found offline does
-        if (!blocked)
-          void netState().then((said) => {
-            if (!said || this.#message?.id !== id) return;
-            if (looked && !this.#active && !this.#busy && !this.#offline) return this.#wait(country.code, said === NET_CUT ? "cut" : "offline", again, quiet);
-            this.#say("error", said);
-          });
+        log(`connect: failed after ${took()}, while ${step}`);
+        const err = signal.aborted ? new Error(`no answer within ${this.#connectLimit / 1000} s, while ${step}`) : thrown;
+        const target = fastest ? FASTEST_CODE : (country?.code ?? code ?? this.#selected);
+        if (err.code === "EADDRINUSE") this.#say("error", `port ${this.#port} is in use by another app (a VPN or proxy?) — quit it, or pick another port in Settings`);
+        else if (relay) this.#say("error", err.message);
+        else if ((err instanceof GuardianError && err.status === 401) || (err instanceof FxaError && err.errno !== 110)) {
+          // Mozilla refused the VPN's token (a new one too: Connection asks again), or wouldn't give one. What a restart
+          // did, which this said to do: a new one, the window showing it being got (and trying again while Mozilla won't
+          // give one), then this connect again by itself. Once: refused again, it's said.
+          if (this.#tokenRetry) this.#say("error", `Mozilla refused the VPN's token: ${err.message} — try again in a few minutes`);
+          else {
+            this.#tokenSource?.forget?.();
+            forgetToken(); // a saved one (Firefox's Browser Console)
+            this.#afterToken = again ?? (() => this.connect(target));
+            this.#say("info", "getting a new token from Mozilla…");
+            void this.#resignIn();
+          }
+        } else if (err instanceof GuardianError && err.status === 403) {
+          this.#setEntitled(false, true);
+          this.#say("error", "this account hasn't turned on Firefox's VPN yet");
+        } else {
+          const blocked = this.#saysBlocked(err);
+          // fetch's own message is just "fetch failed"; the network reason is in its cause
+          const cause = err.cause;
+          // its server blocked here: the toast's button goes to the quickest location that answers, else to the relay
+          const here = err instanceof VpnCheckError && !err.answered;
+          const on = this.#active && this.#active !== RELAY_ROW ? this.#active : null; // a server that answers here, in use
+          const works = here ? this.#servers.best(this.#countries, country, on) : null; // not the one it's on already
+          const hint = !works && this.#rows()[0] === RELAY_ROW ? " · or pick Relay, first in Locations" : "";
+          // short, so it's not cut off (the toast's two lines): why, in the log (checkVpn). Said blocked once another
+          // location's known to answer here (it isn't the network), the one in use too
+          const named = here && (works || on) && country && country !== RELAY_ROW && country !== FASTEST_ROW && (country.locked || country.available);
+          const go = works && { kind: "connect", code: works.code, ...(named && { from: country.code }) };
+          if (named) this.#say("error", `connect failed: ${label(country)} is blocked on this network`, go || null);
+          else if (here && !works && this.#noneAnswer()) this.#say("error", "connect failed: Firefox VPN is blocked on this network", this.#relayAct());
+          else this.#say("error", `connect failed: ${err.message}${cause ? ` (${cause.code ?? cause.message})` : ""}${hint}`, go || null);
+          const id = this.#message.id;
+          // why, when it's the network (nothing said since): a connect that looked first waits for it, as one found offline does
+          if (!blocked)
+            void netState().then((said) => {
+              if (!said || this.#message?.id !== id) return;
+              if (looked && !this.#active && !this.#busy && !this.#offline) return this.#wait(target, said === NET_CUT ? "cut" : "offline", again, quiet);
+              this.#say("error", said);
+            });
+        }
       }
       if (this.#proxy && !this.#active) {
         await this.#proxy.close();
         this.#proxy = null;
       }
-    } finally {
-      this.#busy = false;
-      this.#connecting = null;
-      this.#refreshNet();
     }
-    // Settings saved another relay while this ran (its fields save as they're typed): relay mode follows it now
-    if (relay && JSON.stringify(this.#relay()) !== JSON.stringify(relay)) this.#followRelay();
+    return relay;
+  }
+
+  /**
+   * The orb's Cancel while connecting, and Disconnect's first step: the connect under way stops at once (connect), a
+   * connection there was before (a switch's) carrying on. Resolves once it has stopped.
+   */
+  async cancelConnect() {
+    const run = this.#connectRun;
+    if (!run) return;
+    this.#connectStop?.abort(new Error("cancelled"));
+    await run;
   }
 
   /** Counts err when it says vpn.mozilla.org is blocked here, or refuses the country (with no relay set), for the window to say so; whether it did. */
@@ -1126,6 +1422,7 @@ export class Controller extends EventEmitter {
   }
 
   async disconnect() {
+    await this.cancelConnect(); // a connect under way stops first, then off from what was there before
     if (this.#busy) return;
     this.#netPaused = null;
     this.cancelOffline(); // a connect waiting for the internet doesn't
@@ -1142,8 +1439,9 @@ export class Controller extends EventEmitter {
     this.#refreshNet();
   }
 
-  /** The power button: on to the selected country, or off. */
+  /** The power button: on to the selected country, or off; while connecting, its Cancel. */
   power() {
+    if (this.#connectRun) return this.cancelConnect();
     return this.#active ? this.disconnect() : this.pick();
   }
 
@@ -1244,7 +1542,9 @@ export class Controller extends EventEmitter {
     if (!server || !this.#proxy) return;
     this.#busy = true;
     let session = null;
-    let drop = null; // why the connection goes too: nothing gets through the VPN (or the relay) either
+    // why the connection goes too: nothing gets through the VPN (or the relay) either, or on Android, which has no Proxy
+    // only (mobile/node/main.mjs), whole-system mode didn't come up
+    let drop = null;
     try {
       if (this.#android) {
         this.#say("info", "going global… if Android asks, allow Foxhole's VPN");
@@ -1272,10 +1572,13 @@ export class Controller extends EventEmitter {
         this.#globalDown = false;
         const stopped = `${this.#android ? "Android's VPN" : "tun2socks"} stopped (${code})`;
         this.#say("error", `${stopped} — restoring networking…`);
-        void session?.stop().finally(() => {
-          this.#say("error", `${stopped} — global off`);
+        void session?.stop().finally(async () => {
           this.#smartDnsBack();
           this.#refreshNet();
+          if (!this.#android) return this.#say("error", `${stopped} — global off`);
+          // Android has no Proxy only (mobile/node/main.mjs): with its VPN gone, the connection goes too
+          await this.disconnect();
+          this.#say("error", `${stopped} — disconnected`);
         });
       });
       session.onNetworkChange((event, detail) => {
@@ -1304,6 +1607,7 @@ export class Controller extends EventEmitter {
       await session?.stop().catch(() => {});
       this.#global = null;
       this.#smartDnsBack();
+      if (this.#android) drop = err; // Android's VPN refused, or not answering
     } finally {
       this.#busy = false;
       this.#refreshNet();
@@ -1316,7 +1620,8 @@ export class Controller extends EventEmitter {
   /**
    * Whole-system mode came up, but the internet didn't open through it: it doesn't stay on, or the window would say Whole
    * system with nothing getting through. Then why: the VPN (or the relay) carrying nothing either is returned, for the
-   * connection to go too; carrying, it's DNS or the tun, and the proxy stays on, as it was before whole-system mode.
+   * connection to go too; carrying, it's DNS or the tun, and the proxy stays on, as it was before whole-system mode (on
+   * a computer: Android has no Proxy only, so there it's returned too).
    */
   async #globalNoInternet(session, relay) {
     this.#say("info", "restoring networking…");
@@ -1327,6 +1632,7 @@ export class Controller extends EventEmitter {
     this.#smartDnsBack();
     const conn = this.#conn;
     const why = await (relay ? relayCheck({ relay: conn.relay, server: null }) : checkVpn(conn, conn.server)).then(() => null, (err) => err);
+    if (!why && this.#android) return new Error(`no internet through it, though the ${relay ? "relay" : "VPN"} works (a DNS problem?)`);
     if (!why) this.#say("error", `global failed: no internet through it, though the ${relay ? "relay" : "VPN"} works (a DNS problem?) — global off, SOCKS proxy still on`);
     return why;
   }
@@ -1376,7 +1682,7 @@ export class Controller extends EventEmitter {
     log(`${n}: ${what} (Settings → On this network)`);
     if (a) return void a[what](n); // the phone's own, which its notification shows (mobile/node/main.mjs)
     if (what === "pause") {
-      const code = this.#active;
+      const code = this.#viaFastest ? FASTEST_CODE : this.#active?.code; // its code, for pick(): "Fastest here" picks anew
       return void this.disconnect().then(() => (this.#netPaused = code));
     }
     const code = this.#netPaused;
@@ -1594,7 +1900,6 @@ export class Controller extends EventEmitter {
   openSplit() {
     this.#splitNote = null;
     this.#changed();
-    if (!APPS) return;
     this.#appsLoading = true;
     const apps = this.#android ? this.#android.apps() : listApps().then((list) => list.map((a) => ({ id: a.name, ...a })));
     void apps.then(
@@ -1651,7 +1956,8 @@ export class Controller extends EventEmitter {
   /** Starts the proxy on the current address, and remembers which that is. */
   #startProxy() {
     this.#proxyAt = `${this.#host}:${this.#port}`;
-    return startProxy(this.#conn, this.#host, this.#port, (address) => loginFor(this.#settings, address)); // live: a change applies to the next client
+    // live: a change applies to the next client. A computer's window gets a port of its own (frameVia)
+    return startProxy(this.#conn, this.#host, this.#port, (address) => loginFor(this.#settings, address), !this.#android);
   }
 
   /** Moves a running proxy to the current address and port. Not in global mode: tun2socks is tied to the old one. */
@@ -1660,7 +1966,8 @@ export class Controller extends EventEmitter {
     if (this.#global) {
       // only a real change waits for global off (sharing switched on and back off isn't one)
       this.#proxyStale = `${this.#host}:${this.#port}` !== this.#proxyAt;
-      if (this.#proxyStale) this.#settingsNote = { tone: "warn", text: "Applies when whole-system mode is turned off." };
+      // Android's whole-system mode is on as long as it's connected: there's no Proxy only to go to
+      if (this.#proxyStale) this.#settingsNote = { tone: "warn", text: this.#android ? "Applies the next time you connect." : "Applies when whole-system mode is turned off." };
       return;
     }
     this.#proxyStale = false;
@@ -1681,8 +1988,14 @@ export class Controller extends EventEmitter {
     }
   }
 
-  /** This month's data by site through the VPN (traffic.ts), the biggest first: the Data sheet, which asks while open. Hidden sites only with `showHidden`. */
+  /**
+   * This month's data by site through the VPN (traffic.ts), the biggest first: the Data sheet, which asks while open.
+   * Hidden sites only with `showHidden`. `counting`: Usage monitor on, "paused" till Foxhole restarts, or "off"
+   * for good; not on, no sites.
+   */
   traffic(showHidden = false) {
+    const counting = this.#settings.countSites === false ? "off" : this.#countPaused ? "paused" : "on";
+    if (counting !== "on") return { counting, since: "", direct: "", canSend: false, hidden: 0, sites: [] };
     const { since, sites: all } = traffic();
     const sp = this.#settings.split;
     const rules = new Map(sp.rules.map((r) => [r.match, r.via]));
@@ -1690,13 +2003,63 @@ export class Controller extends EventEmitter {
     const used = all.filter((x) => x.vpn > 0);
     const sites = showHidden === true ? used : used.filter((x) => !hidden.has(x.site));
     return {
+      counting,
       since: shortDate(new Date(since)),
       direct: all.some((x) => x.direct) ? sizeOf(all.reduce((n, x) => n + x.direct, 0)) : "",
       canSend: sp.default === "vpn", // "send direct" adds a rule, the other way from everything else
       hidden: used.filter((x) => hidden.has(x.site)).length, // this month's hidden ones: the sheet's "show hidden" switch
-      // stuck: blocked here (save data found it so) or refusing Iran, so it'd stop working direct
-      sites: sites.slice(0, 15).map((x) => ({ site: x.site, vpn: x.vpn, size: sizeOf(x.vpn), rule: rules.get(x.site) ?? null, stuck: knownBlocked(x.site) || sanctioned(x.site), hidden: hidden.has(x.site) })),
+      // stuck: blocked here (save data found it so) or refusing Iran (not with Russia's sites picked), so it'd stop working direct
+      sites: sites.slice(0, 15).map((x) => ({ site: x.site, vpn: x.vpn, size: sizeOf(x.vpn), rule: rules.get(x.site) ?? null, stuck: knownBlocked(x.site) || sanctioned(x.site, countryOf(sp)), hidden: hidden.has(x.site) })),
     };
+  }
+
+  /**
+   * The Data sheet's Usage monitor: "on"; "paused" till Foxhole restarts (it counts again the next time it starts);
+   * or "off" for good (settings' countSites), which forgets this month's list too. True once it's so.
+   */
+  async setCounting(how) {
+    if (how !== "on" && how !== "paused" && how !== "off") return false;
+    if ((how === "off") !== (this.#settings.countSites === false) && (await this.#changeSetting({ countSites: how === "off" ? false : undefined })) !== true) return false;
+    this.#countPaused = how === "paused";
+    setCounting(how === "on");
+    if (how === "off") forgetTraffic();
+    log(how === "on" ? "usage monitor on" : how === "paused" ? "usage monitor off till Foxhole restarts" : "usage monitor off; this month's list forgotten");
+    return true;
+  }
+
+  /**
+   * What the screens found (motion.ts): the device, as they first start (`facts`, kept once and not looked at again),
+   * and whether the system asks for less motion now (`system`, each time it changes). Reduce Motion follows, unless
+   * the user chose; reduced by itself where it wasn't, the state's motion.notice says so till it's seen.
+   */
+  async motionEnv(env) {
+    const o = env && typeof env === "object" ? env : {};
+    const facts = o.facts && typeof o.facts === "object" ? o.facts : null;
+    const system = typeof o.system === "boolean" ? o.system : (this.#motionSystem ?? systemWas(this.#settings.motion));
+    const was = this.#settings.motion;
+    const next = withEnv(was, facts, system);
+    this.#motionSystem = system;
+    if (!was?.device && next?.device) {
+      const d = next.device;
+      log(`this device: a ${d.type === "desktop" ? "computer" : d.type}, its graphics ${d.tier}${d.gpu ? ` (${d.gpu})` : ""}${next.auto && !system ? ": motion reduced" : ""}`);
+    }
+    if (system !== systemWas(was) && next?.reduce === undefined) log(system ? "the system asks for less motion: motion reduced" : "the system no longer asks for less motion");
+    if (JSON.stringify(next) !== JSON.stringify(was)) await this.#changeSetting({ motion: next });
+    else this.#changed();
+    return this.state().motion;
+  }
+
+  /** Settings → Reduce Motion: on or off from now on, whatever the device or the system say. True once it's so. */
+  async setReduceMotion(on) {
+    if (typeof on !== "boolean") return false;
+    if ((await this.#changeSetting({ motion: withChoice(this.#settings.motion, on) })) !== true) return false;
+    log(on ? "reduce motion on" : "reduce motion off");
+    return true;
+  }
+
+  /** The notice that motion's been reduced by itself, seen: not shown again till it newly is. */
+  motionNoticeSeen() {
+    if (this.#settings.motion?.notice) return this.#changeSetting({ motion: withNoticeSeen(this.#settings.motion) });
   }
 
   /** Hides a site from the Data list, or shows it there again. */
@@ -1708,10 +2071,31 @@ export class Controller extends EventEmitter {
     if (via === "vpn" || via === "direct") this.#saveSplit({ ...this.#settings.split, default: via });
   }
 
-  /** Iranian sites direct (smart.ts), and save data: the rest tried directly first. Save data is kept for the next time smart's on. */
-  setSmart(smart, probe = !!this.#settings.split.probe) {
-    const { smart: _, probe: __, ...sp } = this.#settings.split;
-    this.#saveSplit({ ...sp, ...(smart === true && { smart: true }), ...(probe === true && { probe: true }) });
+  /**
+   * A country's sites direct (smart.ts): Iran's ("ir"), Russia's ("ru") or none (null); and save data, Iran's: the rest
+   * tried directly first. Save data is kept as it is while Russia's or none are picked, for Iran's next time.
+   */
+  setSmart(country, probe = !!this.#settings.split.probe) {
+    const { probe: _, ...sp } = withCountry(this.#settings.split, country === "ir" || country === "ru" ? country : null);
+    this.#saveSplit({ ...sp, ...(probe === true && { probe: true }) });
+  }
+
+  /**
+   * Notifications around the VPN (proxy.ts pushAround): Google's push messaging directly, where it connects that way,
+   * so the VPN's servers don't close its connection every few minutes. Google sees the real IP: off unless picked.
+   */
+  setPush(on) {
+    const { push: _, ...sp } = this.#settings.split;
+    this.#saveSplit({ ...sp, ...(on === true && { push: true }) });
+  }
+
+  /**
+   * Raman Fox: DNS through the VPN (split.ts vpnDnsOn), on by default: sites through the VPN are looked up at its exit,
+   * and save data's tries through it too (proxy.ts vpnLookup). Off: those tries ask the network's own DNS again.
+   */
+  setVpnDns(on) {
+    const { dnsLocal: _, ...sp } = this.#settings.split;
+    this.#saveSplit({ ...sp, ...(on === false && { dnsLocal: true }) });
   }
 
   toggleRule(match) {
@@ -1733,8 +2117,7 @@ export class Controller extends EventEmitter {
     const t = String(text ?? "").trim();
     let match = typeof text === "string" ? parseRule(text) : null;
     const app = match && appOf(match);
-    if (app !== null && !APPS) match = null; // iOS: only sites
-    else if (app !== null && this.#android) {
+    if (app !== null && this.#android) {
       // Android's rules name packages: a typed name is the app's label
       const a = this.#apps.find((x) => x.id === app) ?? this.#apps.find((x) => x.name.toLowerCase() === app.toLowerCase());
       if (!a) {
@@ -1744,8 +2127,7 @@ export class Controller extends EventEmitter {
       match = `app:${a.id}`;
     }
     if (!match) {
-      const apps = APPS ? ", or an app" : "";
-      this.#note("split", "error", t ? `Not a site${apps}: “${t.slice(0, 40)}”. Try bbc.co.uk, *.ir or 1.2.3.4${APPS ? " or Telegram" : ""}.` : `Type a site${apps} first.`);
+      this.#note("split", "error", t ? `Not a site, or an app: “${t.slice(0, 40)}”. Try bbc.co.uk, *.ir or 1.2.3.4 or Telegram.` : "Type a site, or an app first.");
       return false;
     }
     const had = sp.rules.find((r) => r.match.toLowerCase() === match.toLowerCase());
@@ -1768,8 +2150,9 @@ export class Controller extends EventEmitter {
       return null;
     }
     const { direct, vpn } = await checkSite(this.#active && this.#active !== RELAY_ROW ? this.#conn : null, site);
-    const verdict = verdictOf(site, direct, vpn);
-    const [title, more] = verdictText(verdict, direct, vpn);
+    const country = countryOf(this.#settings.split); // Russia's picked: Russia's filter, and no Iranian sanctions
+    const verdict = verdictOf(site, direct, vpn, country);
+    const [title, more] = verdictText(verdict, direct, vpn, country);
     const now = wayOf(site);
     const want = wantOf(verdict);
     return {
@@ -1781,6 +2164,94 @@ export class Controller extends EventEmitter {
       vpn: tryText(vpn),
       now, // "probe": save data decides, the way the verdict wants
       offer: want && now !== "probe" && now !== want ? want : null,
+    };
+  }
+
+  // ── Shield (blocker.ts): block lists, and the user's own rules
+
+  #shield() {
+    return blockerOf(this.#settings.blocker);
+  }
+
+  /** A block list on or off. */
+  setBlockList(id, on) {
+    if (!LIST_IDS.includes(id)) return false;
+    const b = this.#shield();
+    return this.#saveShield({ ...b, lists: LIST_IDS.filter((l) => (l === id ? on === true : b.lists.includes(l))) });
+  }
+
+  /** Adds a typed site to block, or with `via` "allow" to let through whatever list has it; true once it's in the list. */
+  addBlockRule(text, via) {
+    const t = String(text ?? "").trim();
+    const match = typeof text === "string" ? parseSite(text) : null;
+    if (!match) {
+      this.#note("shield", "error", t ? `Not a site: “${t.slice(0, 40)}”. Try ads.example.com, *.example.com or 1.2.3.4.` : "Type a site first.");
+      return false;
+    }
+    const b = this.#shield();
+    const rules = b.rules ?? [];
+    const want = via === "allow" ? "allow" : "block";
+    const had = rules.find((r) => r.match === match);
+    if (had?.via === want) {
+      this.#note("shield", "warn", `${match} is already in the list.`);
+      return false;
+    }
+    return this.#saveShield({ ...b, rules: had ? rules.map((r) => (r === had ? { match, via: want } : r)) : [...rules, { match, via: want }] });
+  }
+
+  toggleBlockRule(match) {
+    const b = this.#shield();
+    return this.#saveShield({ ...b, rules: (b.rules ?? []).map((r) => (r.match === match ? { match, via: r.via === "block" ? "allow" : "block" } : r)) });
+  }
+
+  removeBlockRule(match) {
+    const { rules = [], ...b } = this.#shield();
+    const left = rules.filter((r) => r.match !== match);
+    return this.#saveShield(left.length ? { ...b, rules: left } : b);
+  }
+
+  /**
+   * Shield's YouTube switch (youtube.ts): its ads taken out in this device's browsers, once it trusts Foxhole's certificate,
+   * which is asked for then. Turned on, apps found refusing the certificate are tried again. Not on a TV.
+   */
+  setYoutubeAds(on) {
+    if (this.#android?.tv) return false;
+    const { youtube, ...b } = this.#shield();
+    if (on) forgetRefusers();
+    if (!this.#saveShield(on ? { ...b, youtube: true } : b)) return false;
+    if (on)
+      void this.#caTrusted().then((ok) => {
+        this.#caOk = ok;
+        if (!ok) (this.#trustAsk = "youtube"), (this.#trustFor = "youtube");
+        this.#changed();
+      });
+    return true;
+  }
+
+  /** Saves Shield's settings: the proxy and DNS read them live, macOS's DNS relay is told, and a list turned on is got. */
+  #saveShield(blocker) {
+    const next = { ...this.#settings, blocker };
+    try {
+      saveSettings(next);
+    } catch (err) {
+      this.#note("shield", "error", `Couldn't save: ${err.message}`);
+      return false;
+    }
+    this.#settings = next;
+    this.#shieldNote = null;
+    this.#global?.blockerChanged?.();
+    void refreshBlocker();
+    this.#changed();
+    return true;
+  }
+
+  /** Shield as the window shows it: each list, on with its state (blocking, being got, not got) or off; the user's rules. */
+  #shieldView() {
+    const b = this.#shield();
+    return {
+      lists: LIST_IDS.map((id) => (b.lists.includes(id) ? { id, on: true, ...listState(id) } : { id, on: false })),
+      rules: b.rules ?? [],
+      youtube: !!b.youtube,
     };
   }
 
@@ -1805,7 +2276,40 @@ export class Controller extends EventEmitter {
    * mode's certificate (Android's own store, which apps leave out), so there the relay only reaches Mozilla.
    */
   #rows() {
-    return this.#relay() && !this.#android?.tv ? [RELAY_ROW, ...this.#countries] : this.#countries;
+    return [...this.#heads(), ...this.#countries];
+  }
+
+  /** The rows before the countries: the relay, once one's set up (not on a TV), and "Fastest here", once there are countries. */
+  #heads() {
+    return [...(this.#relay() && !this.#android?.tv ? [RELAY_ROW] : []), ...(this.#countries.length ? [FASTEST_ROW] : [])];
+  }
+
+  /**
+   * The Locations as shown (the window's, the phone's, the tray's): the relay first, then "Fastest here", then the
+   * countries in Settings' sort (servercheck.ts sortLocations), by their names in the app's language (fa.js and ru.js
+   * foxholeCountry).
+   */
+  #shownRows() {
+    const lang = this.#settings.lang ?? "en";
+    const name = (c) => globalThis.foxholeCountry?.(lang, c.code) ?? label(c);
+    return [...this.#heads(), ...sortLocations(this.#countries, this.#settings.sort ?? "speed", (c) => this.#servers.of(c), name, lang)];
+  }
+
+  /** Where "Fastest here" goes: the one it's connected to, else the quickest that answers here now (null: none heard yet). */
+  #fastestTo() {
+    return this.#viaFastest && this.#active ? this.#active : this.#servers.best(this.#countries);
+  }
+
+  /** A row as the window gets it (state's countries): `here`, whether it answers on this network; "Fastest here"'s, its pick's, and `to`, the pick. */
+  #rowView(c) {
+    const row = { code: c.code, name: label(c), locked: c.locked, available: c.available, here: null };
+    if (c === RELAY_ROW) return row;
+    if (c !== FASTEST_ROW) return { ...row, here: this.#servers.of(c) };
+    const to = this.#fastestTo();
+    const sv = this.#servers.summary(this.#countries);
+    // none picked yet: being looked at, or none answers here
+    const here = to ? this.#servers.of(to) : sv?.checking ? { s: "checking" } : sv?.looked ? { s: "blocked" } : null;
+    return { ...row, name: "Fastest here", here, to: to?.code ?? null };
   }
 
   /** Relay mode follows the relay's settings: through the new relay, or off without one. */
@@ -1813,9 +2317,9 @@ export class Controller extends EventEmitter {
     if (this.#active === RELAY_ROW) void (this.#relay() ? this.connect(RELAY_CODE) : this.disconnect());
   }
 
-  /** The relay as set up in Settings, or null: none, or on an iPhone. */
+  /** The relay as set up in Settings, or null. */
   #relay() {
-    return NO_RELAY ? null : loadRelay(this.#settings);
+    return loadRelay(this.#settings);
   }
 
   /** Connected through the relay (relaymode.ts), not Firefox VPN. */
@@ -1826,7 +2330,8 @@ export class Controller extends EventEmitter {
   /** After connecting to the relay: asks to trust foxhole's certificate, if this computer doesn't yet (sites won't open). */
   async #askTrust() {
     this.#caOk = await this.#caTrusted();
-    this.#trustAsk = !this.#caOk && this.#relayOn();
+    this.#trustAsk = !this.#caOk && this.#relayOn() && "relay";
+    if (this.#trustAsk) this.#trustFor = "relay";
     this.#changed();
   }
 
@@ -1859,7 +2364,7 @@ export class Controller extends EventEmitter {
       this.#caOk = await this.#caTrusted();
       if (todo) this.#say("warn", todo);
       else if (!add) this.#say("info", "certificate removed");
-      else if (this.#caOk) this.#say("ok", "Certificate trusted. Restart your browser, then sites open through the relay.");
+      else if (this.#caOk) this.#say("ok", this.#trustFor === "youtube" ? "Certificate trusted. Restart your browser, then YouTube's ads are gone." : "Certificate trusted. Restart your browser, then sites open through the relay.");
       else this.#say("warn", "certificate added, but not trusted yet");
     } catch (err) {
       this.#say("error", `certificate ${add ? "not trusted" : "not removed"}: ${err.message}`);
@@ -1910,19 +2415,138 @@ export class Controller extends EventEmitter {
     this.#changed();
   }
 
+  /** Who reads Foxhole's news here (news.ts Reader): in Settings' language, on a phone, a TV or a computer's app. */
+  #reader() {
+    const on = this.#android ? [this.#android.tv ? "tv" : "android"] : ["desktop", { win32: "windows", darwin: "mac" }[process.platform] ?? "linux"];
+    return { lang: this.#settings.lang ?? "en", on };
+  }
+
+  /**
+   * The news as the state has them (news.ts newsState). Whatever goes wrong in them is theirs alone: null, and a line
+   * in the log the first time, where a throw would leave every screen without its state.
+   */
+  #news() {
+    try {
+      return newsState(this.#reader(), () => this.#changed());
+    } catch (e) {
+      if (!this.#newsFailed) log(`news: ${e?.message ?? e}`);
+      this.#newsFailed = true;
+      return null;
+    }
+  }
+
+  /** Foxhole's news, every post for this device, the newest first (news.ts PostView): Settings → News asks for them apart from the state. */
+  posts() {
+    return postList(this.#reader());
+  }
+
+  /** A post's pictures, as data: URLs by the `src` its blocks have (news.ts postImages): those kept here, the rest got now. */
+  postImages(id) {
+    return postImages(id, this.#reader().lang);
+  }
+
+  /** A post was shown, and closed or its button pressed: it doesn't come up again. */
+  postSeen(id) {
+    postSeen(id, this.#reader());
+    this.#changed();
+  }
+
+  /** Whether `url` is an address one of the news' posts links (its button's, a link's, a video's page): what main.js opens of them. */
+  newsLink(url) {
+    return newsLink(url);
+  }
+
+  /**
+   * One of those addresses as a QR code (qr.ts), for a device nothing on which opens it (a TV without a browser): a
+   * phone's camera reads it off the screen. Null for any other address, or one too long for a code.
+   */
+  postQr(url) {
+    if (!newsLink(url)) return null;
+    try {
+      return qrSvgPath(url);
+    } catch {
+      return null;
+    }
+  }
+
+  /** The main screen showed these cards' badges (badges.ts): their days start. */
+  badgesSeen(cards) {
+    badgesSeen(cards);
+  }
+
+  /** A card with a badge was clicked: after its fifth click, it's gone. */
+  badgeClicked(card) {
+    badgeClicked(card);
+    this.#changed();
+  }
+
   /** A dialog with an OK; `kind` "relay": in the relay's colors, "signedOut": with sign-out's icon (the window's renderNotice). */
   #alert(text, title = "Already signed in", kind = "account") {
     this.#notice = { title, text, kind, id: (this.#notice?.id ?? 0) + 1 };
     this.#changed();
   }
 
-  #say(tone, text) {
-    this.#message = { tone, text, id: (this.#message?.id ?? 0) + 1 };
+  /** The toast's message; `act`, what its button does (#message), if it has one. */
+  #say(tone, text, act = null) {
+    // an error or warning is in the Logs too (the toast cuts it at two lines): `line`, the one a tap on the toast opens at
+    let line;
+    if (tone === "error" || tone === "warn") {
+      line = logLines.slice(-20).findLast((l) => l.slice(10) === text); // logged already (proxy.ts warn)
+      if (!line) log(text), (line = logLines[logLines.length - 1]);
+    }
+    this.#message = { tone, text, line, id: (this.#message?.id ?? 0) + 1, ...(act && { act }) };
     this.#changed();
+  }
+
+  /** None of the locations answers here, as the last look heard (not one under way). */
+  #noneAnswer() {
+    const sv = this.#servers.summary(this.#countries);
+    return !!sv?.looked && !sv.checking && sv.ok === 0;
+  }
+
+  /** With Firefox VPN blocked here: the relay's button, its setup's if there's none yet; none on a TV (its apps don't trust relay mode). */
+  #relayAct() {
+    if (this.#android?.tv) return null;
+    return this.#relay() ? { kind: "relay" } : { kind: "setupRelay" };
+  }
+
+  /**
+   * The VPN's connections fail while the network's fine (proxy.ts onServerTrouble): the server in use is looked at, and
+   * if it's silent, all of them (servercheck.ts trouble). Another of the location's servers answers: connected to it.
+   * The location's blocked here now: "Fastest here" moves on to the quickest that answers by itself, else the toast
+   * says so, its button to that one, or to the relay when none answers. One look at a time.
+   */
+  async #serverTrouble() {
+    const country = this.#active;
+    const server = this.#conn?.server;
+    if (!country || country === RELAY_ROW || !server || this.#busy || this.#lost || this.#troubleRun) return;
+    this.#troubleRun = this.#servers.trouble(this.#countries, country, server);
+    let found;
+    try {
+      found = await this.#troubleRun;
+    } finally {
+      this.#troubleRun = null;
+    }
+    // moved meanwhile, or off: what was found is the Locations', not the toast's
+    if (!found || found.kind === "fine" || this.#active !== country || this.#busy || this.#conn?.server !== server) return;
+    const name = label(country);
+    if (found.kind === "server") {
+      log(`server: ${server.hostname} doesn't answer on this network now; another of ${country.code}'s does`);
+      return void this.connect(this.#viaFastest ? FASTEST_CODE : country.code);
+    }
+    if (found.to && this.#viaFastest) {
+      log(`server: ${country.code} got blocked on this network; to the quickest that answers`);
+      await this.connect(FASTEST_CODE);
+      if (this.#active && this.#active !== country) this.#say("ok", `${name} got blocked on this network · moved to ${label(this.#active)}`);
+      return;
+    }
+    if (found.to) this.#say("warn", `${name} got blocked on this network`, { kind: "connect", code: found.to.code, from: country.code });
+    else this.#say("error", `${name} got blocked on this network, as all of Firefox VPN's locations are`, this.#relayAct());
   }
 
   #note(where, tone, text) {
     if (where === "split") this.#splitNote = { tone, text };
+    else if (where === "shield") this.#shieldNote = { tone, text };
     else this.#settingsNote = { tone, text };
     this.#changed();
   }
@@ -1940,12 +2564,21 @@ export class Controller extends EventEmitter {
     return {
       version: VERSION,
       news: newNotice(), // the hot config's notice, till the window has shown it (newsShown)
+      // Foxhole's news (news.ts NewsState): how many posts there are and how many not shown here yet, and the one to
+      // bring up now, in a dialog, till it's closed (postSeen); null while there are none. The rest are asked for (posts)
+      posts: this.#news(),
+      // Reduce Motion (motion.ts): whether to draw without animations, 3D or blur, why, and the notice to show once
+      motion: motionView(this.#settings.motion, this.#motionSystem ?? systemWas(this.#settings.motion)),
+      badges: badges(), // the cards' New and Updated (badges.ts), by card: till clicked 5 times or 2 weeks have gone by
       netRules: this.#settings.networks ?? {},
       update: this.#updates?.state() ?? null,
       platform: process.platform,
       auth: this.#auth,
       email: this.#email,
-      countries: this.#rows().map((c) => ({ code: c.code, name: label(c), locked: c.locked, available: c.available })),
+      // here: whether its servers answer on this network (servercheck.ts Here), null for the relay and while not known
+      countries: this.#shownRows().map((c) => this.#rowView(c)),
+      servers: this.#servers.summary(this.#countries), // the Locations' head: a look under way, or how many answer
+
       listError: this.#listError,
       selected: this.#selected,
       active: this.#active?.code ?? null,
@@ -1958,6 +2591,7 @@ export class Controller extends EventEmitter {
       message: this.#message,
       usage: usageView(u),
       accounts: this.#accountList(),
+      avatars: [...this.#avatars.values()].filter(Boolean).length, // more pictures: the window asks for them (avatars)
       firefoxEmail: this.#firefoxEmail,
       low: this.#low(),
       notice: this.#notice,
@@ -1967,11 +2601,12 @@ export class Controller extends EventEmitter {
       tv: !!this.#android?.tv,
       tvWait: this.#tvView(),
       share: this.#shareView(),
+      phoneApp: !!this.#phoneApk, // "Foxhole on your phone": a computer's
+      phone: this.#phoneApk ? this.#phoneView() : null,
       net: this.#net ?? null,
       netChecking: this.#net === undefined,
       ip: this.#ip ?? null,
       ipChecking: this.#ip === undefined,
-      ipNote: this.#ipNote,
       proxy: this.#active ? { addr: this.#proxyAddr(), shared: this.#host === "0.0.0.0" } : null,
       splitSummary: splitSummary(sp),
       // the relay's auth key stays in the main process, out of the window; the id (it's in a URL) and whether a key is set are shown
@@ -1987,17 +2622,21 @@ export class Controller extends EventEmitter {
       split: {
         default: sp.default,
         defaultHits: hits.get("") ?? 0,
-        smart: !!sp.smart,
+        smart: countryOf(sp), // "ir", "ru" or null: whose sites go direct
         probe: !!sp.probe,
-        smartHits: hits.get(SMART) ?? 0,
+        push: !!sp.push, // notifications around the VPN (the phone's switch)
+        vpnDns: !sp.dnsLocal, // Raman Fox: DNS through the VPN (the phone's switch)
+        smartHits: smartHits(sp),
         rules: sp.rules.map((r) => ({ ...r, hits: hits.get(r.match) ?? 0, app: appOf(r.match) !== null ? this.#appName(appOf(r.match)) : null })),
         recent: recentSites.filter((s) => !listed.has(s)).slice(0, 30),
-        apps: APPS ? this.#apps.filter((a) => !listed.has(`app:${a.id}`)) : null, // null: no apps here (iOS)
+        apps: this.#apps.filter((a) => !listed.has(`app:${a.id}`)),
         appsLoading: this.#appsLoading,
-        canTypeApp: APPS && !this.#android, // a computer's rules take any app's name, one not running too; Android's name installed ones
+        canTypeApp: !this.#android, // a computer's rules take any app's name, one not running too; Android's name installed ones
         icons: [...this.#icons.values()].filter(Boolean).length, // more drawn: the window asks for them (appIcons)
       },
       splitNote: this.#splitNote,
+      shield: this.#shieldView(),
+      shieldNote: this.#shieldNote,
       pw: this.#pw,
       relayOn: this.#relayOn(),
       relayStats: this.#relayOn() ? { ...relayStats } : null,

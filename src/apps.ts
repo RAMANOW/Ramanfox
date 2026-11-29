@@ -1,7 +1,7 @@
 // Split tunneling by app on a computer: which app opened a connection to the proxy, from the system's own table of
 // TCP connections and the processes holding them (macOS lsof + ps, Linux ss, Windows netstat + tasklist). In global
 // mode the proxy's client is tun2socks, so the app is the one whose connection goes to the same address and port.
-// Android does apps natively (its VPN leaves an app out or takes only some: FoxholeService); iOS can't tell apps apart.
+// Android does apps natively (its VPN leaves an app out or takes only some: FoxholeService).
 import { execFile } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";

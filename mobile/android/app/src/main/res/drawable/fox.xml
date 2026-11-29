@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Made by mobile/scripts/vectors.mjs from gui/renderer/index.html: change it there, then run the script again. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android" xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="64dp" android:height="64dp"
+    android:viewportWidth="64" android:viewportHeight="64">
+  <path android:pathData="M32 57 12.5 39 8 21 10.5 5 24.5 16.5 32 15 39.5 16.5 53.5 5 56 21 51.5 39Z">
+    <aapt:attr name="android:fillColor">
+      <gradient android:type="linear" android:startX="8" android:startY="5" android:endX="22.4" android:endY="57">
+        <item android:offset="0" android:color="#FFFFC061" />
+        <item android:offset="0.45" android:color="#FFFF7A1A" />
+        <item android:offset="1" android:color="#FFFF3D5A" />
+      </gradient>
+    </aapt:attr>
+  </path>
+  <path android:pathData="M12.6 10.6 21.2 17.6 14.4 21.4ZM51.4 10.6 42.8 17.6 49.6 21.4Z" android:fillColor="#FF2A1430" android:fillAlpha="0.85" />
+  <path android:pathData="M32 15 24.5 16.5 32 31Z" android:fillColor="#FFFFFFFF" android:fillAlpha="0.22" />
+  <path android:pathData="M32 15 39.5 16.5 32 31Z" android:fillColor="#FFFFFFFF" android:fillAlpha="0.1" />
+  <path android:pathData="M8 21 26 35 32 50 32 57 12.5 39ZM56 21 38 35 32 50 32 57 51.5 39Z">
+    <aapt:attr name="android:fillColor">
+      <gradient android:type="linear" android:startX="8" android:startY="21" android:endX="8" android:endY="57">
+        <item android:offset="0" android:color="#FFFFF8EF" />
+        <item android:offset="1" android:color="#FFFFD9C2" />
+      </gradient>
+    </aapt:attr>
+  </path>
+  <path android:pathData="M20.4 28.4 27.2 31.2 21.6 32.6ZM43.6 28.4 36.8 31.2 42.4 32.6ZM28.4 51 35.6 51 32 56.6Z" android:fillColor="#FF2A1430" />
+</vector>

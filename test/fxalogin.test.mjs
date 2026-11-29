@@ -1,7 +1,8 @@
 // Foxhole's own sign-in in a terminal (fxalogin.ts): the desktop app's sign-in window (gui/start.js --sign-in, its
 // session said on its stdout), or else a Firefox of its own (a fresh profile, its session read from there). Stand-ins
 // play the app's and Firefox's side. Then what Mozilla's page in Foxhole's own window hands over (PageSignIn), a
-// stand-in for Mozilla saying which sessions are confirmed.
+// stand-in for Mozilla saying which sessions are confirmed: given once confirmed, at once when the page has heard so
+// (look), and when its window can close (settled).
 import assert from "node:assert";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -133,14 +134,18 @@ console.log("ok - sign-in in a terminal: the desktop app's window (as it last ra
 const { PageSignIn } = await import("../dist/fxalogin.js");
 const { sessionCredentials } = await import("../dist/auth.js");
 const confirmed = new Set(); // the sessions Mozilla's confirmed (as by their code), by their HAWK id
+const gone = new Set(); // and the ones signed out since
 let asked = 0;
 let down = false; // Mozilla's account server doesn't answer
+let slow = 0; // how long its answers take (ms): each says what was so when it was asked
 globalThis.fetch = async (url, init) => {
   assert.equal(`${init.method} ${url}`, "GET https://api.accounts.firefox.com/v1/session/status");
   asked++;
-  if (down) return new Response("Service Unavailable", { status: 503 });
   const id = /id="(\w+)"/.exec(init.headers.authorization)[1];
-  const yes = confirmed.has(id);
+  const yes = confirmed.has(id), isDown = down, isGone = gone.has(id);
+  if (slow) await sleep(slow);
+  if (isDown) return new Response("Service Unavailable", { status: 503 });
+  if (isGone) return Response.json({ code: 401, errno: 110, error: "Unauthorized", message: "Invalid authentication token in request signature" }, { status: 401 });
   return Response.json({ state: yes ? "verified" : "unverified", uid: "u1", details: { accountEmailVerified: true, sessionVerified: yes, sessionVerificationMeetsMinimumAAL: true } });
 };
 const confirm = (token) => confirmed.add(sessionCredentials(token).id);
@@ -237,3 +242,118 @@ p.confirmed();
 await p.closed();
 assert.deepEqual(given, []);
 console.log("ok - the page's sign-in: given confirmed, or once Mozilla says its code's in (the page's last step failed, the window closed first), once; not before, nor once closed");
+
+// ── The page has heard from Mozilla that the user's part is over (look: Foxhole's part in the page covers it
+// meanwhile): Mozilla's asked at once, not at the next look every few seconds ─────────────────────────────────
+const hex = (c) => c.repeat(64);
+// nothing handed over: nothing to give, and Mozilla isn't asked
+p = page(60_000);
+n = asked;
+assert.equal(await p.look(), false);
+assert.equal(asked, n, "Mozilla wasn't asked");
+// its code not in yet: not confirmed, says Mozilla, asked at once
+p.login(login(hex("1"), false));
+assert.equal(await p.look(), false);
+assert.equal(asked, n + 1, "asked at once");
+assert.deepEqual(given, []);
+// its code in: given at once (the next look every few seconds is a minute away), once
+confirm(hex("1"));
+assert.equal(await p.look(), true);
+assert.deepEqual(given, [as(hex("1"))], "given as the page says so");
+assert.ok(p.given);
+n = asked;
+assert.equal(await p.look(), true, "given already");
+assert.equal(asked, n, "and Mozilla isn't asked again");
+await p.closed();
+assert.deepEqual(given, [as(hex("1"))], "given once");
+
+// Mozilla can't be asked now: it isn't known (null: the page stays covered), nothing's given, and it goes on being asked
+p = page(30);
+down = true;
+p.login(login(hex("2"), false));
+confirm(hex("2"));
+assert.equal(await p.look(), null, "can't say");
+assert.deepEqual(given, []);
+down = false;
+await until(() => given.length);
+assert.deepEqual(given, [as(hex("2"))], "given once Mozilla answers");
+
+// the session's gone (signed out elsewhere): it won't be confirmed
+p = page(60_000);
+p.login(login(hex("3"), false));
+gone.add(sessionCredentials(hex("3")).id);
+assert.equal(await p.look(), false);
+await p.closed();
+assert.deepEqual(given, []);
+
+// an answer under way is from before what the page has heard since (or held up): each look asks afresh, without
+// waiting for it; a few at once at most
+p = page(60_000);
+slow = 60;
+p.login(login(hex("4"), false));
+n = asked;
+const early = p.look(); // asked before the code was in
+await sleep(10);
+confirm(hex("4")); // the code's in, and the page says so
+const late = p.look();
+assert.equal(asked, n + 2, "asked at once, the first still under way");
+assert.equal(await early, false, "as it was when asked");
+assert.equal(await late, true, "afresh");
+assert.deepEqual(given, [as(hex("4"))]);
+p = page(60_000);
+p.login(login(hex("c"), false));
+n = asked;
+const many = [p.look(), p.look(), p.look(), p.look(), p.look(), p.look()];
+assert.equal(asked, n + 4, "four at once, no more");
+assert.deepEqual(await Promise.all(many), [false, false, false, false, null, null], "the rest aren't answered");
+assert.equal(await p.look(), false, "and asked again once they're over");
+await p.closed();
+slow = 0;
+
+// another sign-in takes its place while Mozilla's asked about it: not that one's answer
+p = page(60_000);
+slow = 40;
+p.login(login(hex("5"), false));
+confirm(hex("5"));
+const old = p.look();
+p.login(login(hex("6"), false));
+assert.equal(await old, false);
+assert.deepEqual(given, [], "the one before isn't given");
+slow = 0;
+await p.closed();
+
+// ── When the window can close (settled), by the app's own sign-in (the Controller's auth stage, on each state) ──
+// not before the session's given, whatever the app's at (signed in with another account, say)
+p = page(60_000);
+assert.ok(!p.settled("ready"));
+p.login(login(hex("7"), false));
+assert.ok(!p.settled("ready") && !p.settled("checking"), "its code isn't in yet");
+// given: the app takes it up ("checking", within a second: what it was at before doesn't count), then it's signed in
+p.confirmed();
+assert.ok(p.given);
+let t = Date.now();
+assert.ok(!p.settled("choose", t + 500), "not at what the app was at before");
+assert.ok(!p.settled("checking", t + 900));
+assert.ok(!p.settled("checking", t + 60_000), "as long as it takes");
+assert.ok(p.settled("ready", t + 61_000), "signed in with it");
+// ...or it can't be for now (no internet, Mozilla blocked here): the main window says so
+p = page(60_000);
+p.login(login(hex("8"), true));
+t = Date.now();
+assert.ok(!p.settled("expired", t + 100) && !p.settled("checking", t + 400));
+assert.ok(p.settled("offline", t + 2000));
+// an account the app has already: it isn't taken up (nothing's checked), so the window goes with what there is
+p = page(60_000);
+p.login(login(hex("9"), true));
+assert.ok(p.settled("ready"), "signed in as it was");
+p = page(60_000);
+p.login(login(hex("a"), true));
+t = Date.now();
+assert.ok(!p.settled("offline", t + 2900));
+assert.ok(p.settled("offline", t + 3000), "after its 3 s");
+// another sign-in in the same window: its turn
+p.login(login(hex("b"), false));
+assert.ok(!p.settled("ready"), "not given yet");
+p.confirmed();
+assert.ok(!p.settled("checking") && p.settled("ready"));
+console.log("ok - the page's sign-in, asked for at once: given if Mozilla confirms, not if it doesn't, unknown if it can't say, afresh after an answer under way; and its window closes once the app's signed in with it, or can't be for now");

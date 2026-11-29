@@ -12,7 +12,7 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { sessionVerified } from "./auth.js";
+import { FxaError, sessionVerified } from "./auth.js";
 import { firefoxCommand, userHome } from "./profile.js";
 import { REPO_URL } from "./ui.js";
 
@@ -81,28 +81,39 @@ const parse = (s: string): unknown => {
 /** How long a session the page handed over is asked about while the window's open: a phone's can be lost unclosed (its screen made anew). */
 const ASK_FOR = 15 * 60_000;
 
+/** How long the app has to take a session up (its sign-in "checking") before its window goes anyway: it does within a second, or not at all (an account it has). */
+const TAKEN_IN = 3000;
+
+/** How many of the page's questions Mozilla's asked at once (look): the page has two to ask in a sign-in. */
+const LOOKS = 4;
+
 /**
- * Mozilla's sign-in page in Foxhole's own window (gui/signinwindow.js; the phone's, mobile/App.tsx, through its core):
+ * Mozilla's sign-in page in Foxhole's own window (gui/signinwindow.js; the phone's, mobile's ui/SignIn.kt, through its core):
  * the session it hands over, to `give` once Mozilla has confirmed the sign-in, once. The page hands it over as soon as
  * the password's in, confirmed then (`verified`) or with a code from the email still to type. Once that's in, the page
- * says so only by its last step (`confirmed`), and where that step fails (its red alert) it says nothing more, though
- * the sign-in's confirmed (Mozilla's email says so). So, as Firefox does, Mozilla's asked: every few seconds (`every`
- * ms) while the window's open, and once more as it closes.
+ * says so only by its last step (`confirmed`), and where that step fails (its red alert, "Something went wrong. Please
+ * close this tab and try again.") it says nothing more, though the sign-in's confirmed (Mozilla's email says so). So,
+ * as Firefox does, Mozilla's asked: every few seconds (`every` ms) while the window's open, at once when the page has
+ * heard from Mozilla (`look`: Foxhole's part in the page, gui/signinpage.js, says so, and covers that alert meanwhile),
+ * and once more as it closes. Given, the page says the user's part is over till the app's signed in with it (`settled`).
  */
 export class PageSignIn {
   readonly #give: (login: FxaLogin) => void;
   readonly #every: number;
   #held: FxaLogin | null = null; // the page's session, till it's given (or another takes its place)
   #given = false;
+  #givenAt = 0; // when (epoch ms)
+  #taken = false; // the app's signing in with it since (settled)
   #asking: ReturnType<typeof setTimeout> | null = null; // the next look, while it's being looked at
   #until = 0; // when it stops looking
+  #looks = 0; // Mozilla's being asked for the page (look), this many times at once
 
   constructor(give: (login: FxaLogin) => void, every = 3000) {
     this.#give = give;
     this.#every = every;
   }
 
-  /** Its session's been given (the window closes once that's the one in use: main.js, main.mjs). */
+  /** Its session's been given (the window closes once the app's signed in with it: `settled`). */
   get given(): boolean {
     return this.#given;
   }
@@ -114,6 +125,7 @@ export class PageSignIn {
     this.#stop();
     this.#held = s;
     this.#given = false;
+    this.#taken = false;
     if ((a as { verified?: unknown }).verified === true) return this.#hand(s);
     this.#until = Date.now() + ASK_FOR;
     this.#ask(s);
@@ -124,26 +136,61 @@ export class PageSignIn {
     if (this.#held) this.#hand(this.#held);
   }
 
+  /**
+   * The page has heard from Mozilla (its code's in, maybe): Mozilla's asked now, not at the next look, and afresh (an
+   * answer under way may be from before, or held up). True once the session's given, now or before; false where
+   * there's none to give, or Mozilla says it isn't confirmed; null where Mozilla can't say now (it goes on being
+   * asked), or enough questions are under way.
+   */
+  async look(): Promise<boolean | null> {
+    const s = this.#held;
+    if (!s) return false;
+    if (this.#given) return true;
+    if (this.#looks >= LOOKS) return null;
+    this.#looks++;
+    const yes = await this.#confirmed(s).finally(() => this.#looks--);
+    if (s !== this.#held) return false; // another sign-in's taken its place: that one's looked at in turn
+    if (yes) this.#hand(s);
+    return this.#given ? true : yes;
+  }
+
+  /**
+   * Whether the window can go, the app's own sign-in being at `stage` (the Controller's auth stage, asked on each
+   * state): not before the session's given; then once the app's signed in with it ("ready"), or can't for now (any
+   * stage after "checking": no internet, Mozilla blocked here. The main window says so, and goes on trying). An app
+   * that never takes it up (an account it has already) has had its 3 s by then.
+   */
+  settled(stage: string, now = Date.now()): boolean {
+    if (!this.#given) return false;
+    if (stage === "checking") {
+      this.#taken = true;
+      return false;
+    }
+    return stage === "ready" || this.#taken || now - this.#givenAt >= TAKEN_IN;
+  }
+
   /** The window's closed: a session not given yet is looked at once more (its code typed as it closed, or the last step failed). */
   async closed(): Promise<void> {
     this.#stop();
     const s = this.#held;
-    if (s && !this.#given && (await this.#verified(s))) this.#hand(s);
+    if (s && !this.#given && (await this.#confirmed(s))) this.#hand(s);
   }
 
   #hand(s: FxaLogin): void {
     if (this.#given || s !== this.#held) return;
     this.#given = true;
+    this.#givenAt = Date.now();
     this.#stop();
     this.#give(s);
   }
 
-  /** Mozilla's answer: not yet where it can't say (offline, the session gone). */
-  #verified = (s: FxaLogin): Promise<boolean> => sessionVerified(s.sessionToken, AbortSignal.timeout(15_000)).catch(() => false);
+  /** Mozilla's answer; null where it can't say (offline, or it's down): not yet, as far as anyone knows. A session that's gone won't be. */
+  #confirmed = (s: FxaLogin): Promise<boolean | null> =>
+    sessionVerified(s.sessionToken, AbortSignal.timeout(15_000)).catch((err) => (err instanceof FxaError && err.errno === 110 ? false : null));
 
   #ask(s: FxaLogin): void {
     const timer = setTimeout(async () => {
-      const yes = await this.#verified(s);
+      const yes = await this.#confirmed(s);
       if (this.#asking !== timer) return; // stopped meanwhile: closed, given, or another session's taken its place
       if (yes) this.#hand(s);
       else if (Date.now() < this.#until) this.#ask(s);

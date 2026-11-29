@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Made by mobile/scripts/vectors.mjs from gui/renderer/index.html: change it there, then run the script again. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp"
+    android:viewportWidth="24" android:viewportHeight="24">
+  <path android:pathData="M8 5.9v12.2a.9.9 0 0 0 1.4.8l9.9-6.1a.9.9 0 0 0 0-1.6L9.4 5.1a.9.9 0 0 0-1.4.8z" android:fillColor="#FFFFFFFF" />
+</vector>

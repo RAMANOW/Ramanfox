@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Made by mobile/scripts/vectors.mjs from gui/renderer/flags/gh.svg: change it there, then run the script again. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="60dp" android:height="60dp"
+    android:viewportWidth="60" android:viewportHeight="60">
+  <path android:pathData="M0,0h60v20.3h-60Z" android:fillColor="#FFCE1126" />
+  <path android:pathData="M0,20h60v20.3h-60Z" android:fillColor="#FFFCD116" />
+  <path android:pathData="M0,40h60v20.3h-60Z" android:fillColor="#FF006B3F" />
+  <path android:pathData="M30,21.3L32.13,27.86L39.04,27.86L33.45,31.92L35.58,38.49L30,34.43L24.42,38.49L26.55,31.92L20.96,27.86L27.87,27.86Z" android:fillColor="#FF000000" />
+</vector>

@@ -120,9 +120,14 @@ export async function fetchServerList(signal?: AbortSignal, orKept = true): Prom
   return out;
 }
 
-/** Picks a random non-quarantined server for a country, or null if none. */
-export function pickServer(country: Country): Server | null {
+/**
+ * Picks a random non-quarantined server for a country, or null if none: by `answers` (servercheck.ts: whether it
+ * answers on this network, undefined when not known), one that does, else one not known not to, else any.
+ */
+export function pickServer(country: Country, answers?: (s: Server) => boolean | undefined): Server | null {
   const usable = country.servers.filter((s) => !s.quarantined);
   if (usable.length === 0) return null;
-  return usable[Math.floor(Math.random() * usable.length)];
+  const heard = answers ? usable.map((s) => answers(s)) : [];
+  const best = heard.includes(true) ? usable.filter((_, i) => heard[i]) : heard.includes(undefined) ? usable.filter((_, i) => heard[i] === undefined) : usable;
+  return best[Math.floor(Math.random() * best.length)];
 }

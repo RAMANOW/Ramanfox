@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
@@ -210,5 +211,26 @@ export function openBrowser(url: string) {
   // Linux tries xdg-open, Windows nothing (the default browser doesn't open about: pages).
   const firefox = firefoxCommand();
   const [cmd, ...args] = firefox ? [...firefox, url] : process.platform === "darwin" ? ["open", "-a", "Firefox"] : process.platform === "win32" ? [] : ["xdg-open", url];
-  if (cmd) spawn(cmd, args, { detached: true, stdio: "ignore" }).on("error", () => {}).unref();
+  if (cmd) startApart(cmd, args, firefox ? "firefox" : "browser");
+}
+
+/**
+ * Starts a program that goes on without Foxhole. On Linux in a systemd scope of its own (systemd-run's, named `name`
+ * as a desktop names an app's), as one started from the desktop's menu is. Started as Foxhole's child it stays in
+ * Foxhole's own: a child shares its parent's control group, and a system monitor that counts by those, as KDE's does,
+ * shows all of Firefox's memory, processor and GPU as Foxhole's. Without systemd-run, or with no user manager for it
+ * to ask (it ends at once then, with an error), it's started directly, as elsewhere.
+ */
+export function startApart(cmd: string, args: string[], name: string) {
+  const direct = () => void spawn(cmd, args, { detached: true, stdio: "ignore" }).on("error", () => {}).unref();
+  if (process.platform !== "linux") return direct();
+  const began = Date.now();
+  let fell = false;
+  const fall = () => fell || ((fell = true), direct());
+  // --scope: once the scope's made, systemd-run becomes the program itself, so it ends as the program does. An error
+  // in its first seconds is taken as no scope made, the program not started
+  spawn("systemd-run", ["--user", "--scope", "--collect", "--quiet", "--slice=app.slice", `--unit=app-${name}-${randomBytes(4).toString("hex")}.scope`, "--", cmd, ...args], { detached: true, stdio: "ignore" })
+    .on("error", fall)
+    .on("exit", (code) => code !== 0 && Date.now() - began < 2000 && fall())
+    .unref();
 }

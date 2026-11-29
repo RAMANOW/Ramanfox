@@ -15,7 +15,7 @@ import kotlin.concurrent.thread
 /**
  * Foxhole's core: Node, running node/main.mjs (the desktop app's Controller), once per process. It starts with the
  * window and outlives it while connected (FoxholeService keeps the process). A socket pair carries lines of JSON:
- * what the core asks of the phone is answered by Phone, the rest goes to the window (FoxholeModule).
+ * what the core asks of the phone is answered by Phone, the rest goes to the screens' listener (ui.Client).
  */
 object Core {
   private const val TAG = "foxhole"
@@ -31,8 +31,8 @@ object Core {
   private var mine: ParcelFileDescriptor? = null // this side of the socket pair
   private var out: FileOutputStream? = null
 
-  /** The window's, while there's one. */
-  @Volatile var listener: ((String) -> Unit)? = null
+  /** What hears the lines that aren't Phone's. */
+  val listeners = java.util.concurrent.CopyOnWriteArraySet<(String) -> Unit>()
 
   @Synchronized
   fun start(context: Context) {
@@ -44,6 +44,13 @@ object Core {
     Os.setenv("HOME", File(ctx.filesDir, "home").apply { mkdirs() }.path, true)
     Os.setenv("TMPDIR", ctx.cacheDir.path, true)
     Os.setenv("FOXHOLE_APK", ctx.applicationInfo.sourceDir, true) // this app's own APK, for Share Foxhole to give a phone nearby (share.ts)
+    // a debug build's updater looks for releases where files/releases says (updater.js FOXHOLE_RELEASES), a test server
+    // with its own certificate, so no certificate's checked then: the update end to end with two debug builds (NATIVE-UI.md)
+    val releases = File(ctx.filesDir, "releases")
+    if (ctx.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0 && releases.exists()) {
+      Os.setenv("FOXHOLE_RELEASES", releases.readText().trim(), true)
+      Os.setenv("NODE_TLS_REJECT_UNAUTHORIZED", "0", true)
+    }
     val (here, there) = ParcelFileDescriptor.createSocketPair()
     mine = here
     out = FileOutputStream(here.fileDescriptor)
@@ -72,7 +79,7 @@ object Core {
       return
     }
     if (msg.optString("t") == "ask") Phone.ask(ctx, msg.getInt("id"), msg.getString("cmd"), msg.optJSONObject("args") ?: JSONObject())
-    else listener?.invoke(line)
+    else for (l in listeners) l(line)
   }
 
   /** The core's files, out of the app's assets into its own folder: again once the app is installed anew or updated. */

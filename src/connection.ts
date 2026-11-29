@@ -18,6 +18,38 @@ export const RELAY_CODE = "RELAY";
 const anycast = (): Server => ({ hostname: "p.m1.fastly-masque.net", port: 2499, quarantined: false });
 
 /**
+ * The longest a connect goes on, whatever it waits for: the window's and the phone's (gui/controller.js), the
+ * terminal's (tui.ts). Each of its steps has its own time (6-15 s); this is for what none of them covers. A phone said
+ * "Connecting…" till Foxhole was force-stopped (2026-11-22), with nothing to tap, and no way to tell what it waited for:
+ * its log pushed out by an app's retries (log.ts logCounted).
+ */
+export const CONNECT_LIMIT_MS = 90_000;
+
+/** Why a connect stopped by itself: its time up (CONNECT_LIMIT_MS). Else it was cancelled. */
+export const timeUp = (): Error => Object.assign(new Error("time's up"), { limit: true });
+
+/**
+ * `p`, or `signal`'s reason once it's aborted, whichever comes first: a connect stopped (its Cancel, or its time up)
+ * stops waiting at once. What it waited for goes on by itself, and what it brings isn't used.
+ */
+export function unlessStopped<T>(signal: AbortSignal, p: T | Promise<T>): Promise<T> {
+  if (signal.aborted) return Promise.reject(signal.reason);
+  return new Promise<T>((resolve, reject) => {
+    const stop = () => reject(signal.reason);
+    signal.addEventListener("abort", stop, { once: true });
+    Promise.resolve(p)
+      .then(resolve, reject)
+      .finally(() => signal.removeEventListener("abort", stop));
+  });
+}
+
+/**
+ * How long a pass may take to come, the account's token for it too (currentPass). Each step has its own time (6-10 s);
+ * this is for what none of them covers.
+ */
+const PASS_MS = 60_000;
+
+/**
  * Owns the live VPN session: the chosen upstream server and a proxy pass that
  * it refreshes before expiry. The proxy asks it for a valid pass per dial.
  * In relay mode (relaymode.ts) the "server" is Google's front, and no pass is needed.
@@ -31,9 +63,12 @@ export class Connection {
   #passPromise: Promise<ProxyPass> | null = null;
   #ended: ((err: Error) => void) | null = null;
   #endedTold: Authenticator | null = null; // the account it was told for: once each
+  readonly #passMs: number;
 
-  constructor(auth: Authenticator) {
+  /** `passMs`: how long a pass may take (PASS_MS; tests: less). */
+  constructor(auth: Authenticator, passMs = PASS_MS) {
     this.#auth = auth;
+    this.#passMs = passMs;
   }
 
   /**
@@ -92,13 +127,14 @@ export class Connection {
   }
 
   /**
-   * Chooses the upstream server for a country (or null = recommended/anycast). `prepare` runs
-   * before the proxy can use it (global mode pins its IP), so a failure keeps the current one.
+   * Chooses the upstream server for a country (or null = recommended/anycast), one that answers on this network where
+   * `answers` knows (pickServer). `prepare` runs before the proxy can use it (global mode pins its IP), so a failure
+   * keeps the current one.
    */
-  async selectServer(country: Country | null, prepare?: (server: Server) => Promise<void>): Promise<Server> {
+  async selectServer(country: Country | null, prepare?: (server: Server) => Promise<void>, answers?: (s: Server) => boolean | undefined): Promise<Server> {
     let server: Server | null = null;
     if (country) {
-      server = pickServer(country);
+      server = pickServer(country, answers);
       if (!server) throw new Error(`No usable server in ${country.name}`);
     } else server = anycast();
     await prepare?.(server);
@@ -118,33 +154,48 @@ export class Connection {
 
   /** The pass in hand while it's still good, without renewing it: what Guardian's own calls through the VPN use (proxy.ts ownTunnel). */
   get passInHand(): ProxyPass | null {
-    return this.#pass && Date.now() / 1000 < this.#pass.expires - 15 ? this.#pass : null;
+    return this.#pass && !shouldRotate(this.#pass, 15) ? this.#pass : null;
   }
 
-  /** Returns a currently-valid pass, refreshing it if missing or near expiry. */
+  /**
+   * Returns a currently-valid pass, refreshing it if missing or near expiry. A refresh is shared by every caller
+   * meanwhile (a connect, and each connection the proxy opens), so it ends within PASS_MS whatever it waits for: one
+   * that never did would hold them all, and the next pass with them. Given up on, it goes on, and a pass it gets is kept.
+   */
   async currentPass(signal?: AbortSignal): Promise<ProxyPass> {
     if (this.#pass && !shouldRotate(this.#pass)) return this.#pass;
     if (this.#passPromise) return this.#passPromise;
     const auth = this.#auth;
-    const fetching = (this.#passPromise = (async () => {
+    const stop = new AbortController();
+    const timer = setTimeout(() => stop.abort(new Error(`no VPN pass from Mozilla within ${this.#passMs / 1000} s`)), this.#passMs);
+    timer.unref?.();
+    const onAbort = () => stop.abort(signal?.reason);
+    signal?.addEventListener("abort", onAbort, { once: true });
+    if (signal?.aborted) onAbort();
+    const given = new Promise<never>((_, reject) => stop.signal.addEventListener("abort", () => reject(stop.signal.reason), { once: true }));
+    const work = (async () => {
+      const s = stop.signal;
       let got: Awaited<ReturnType<typeof fetchPass>>;
       try {
-        got = await fetchPass(await this.#token(auth, signal), signal);
+        got = await fetchPass(await this.#token(auth, s), s);
       } catch (err) {
         // Guardian refused the token kept from before (its sign-in may have ended since): a new one, once, which says why
         if (!(err instanceof GuardianError && err.status === 401 && auth.forget)) throw err;
         auth.forget();
-        got = await fetchPass(await this.#token(auth, signal), signal);
+        got = await fetchPass(await this.#token(auth, s), s);
       }
       const { pass, usage } = got;
       if (this.#auth !== auth) return pass; // switched meanwhile: it's for this caller only
       this.#pass = pass;
       if (usage) this.#usage = usage;
       return pass;
-    })());
+    })();
+    const fetching = (this.#passPromise = Promise.race([work, given]));
     try {
       return await fetching;
     } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
       if (this.#passPromise === fetching) this.#passPromise = null;
     }
   }

@@ -2,6 +2,8 @@
 // most seen are here: anything missing is shown in Persian (fa.js foxholeTable merges FA under CKB), which Sorani
 // speakers in Iran read. A value goes where the Kurdish has {} (in their order) or {0}, {1}… (by number).
 globalThis.CKB = {
+  "DNS through the VPN": "DNS لە ڕێگەی VPN",
+  "Sites through the VPN are looked up at its exit, in the country you're connected to, never by your internet provider; with Save data on, its direct tries are looked up through the VPN too. Direct sites still use your network's own DNS.": "ناونیشانی ئەو ماڵپەڕانەی بە VPN دا دەڕۆن لە دەرچەی VPN و لەو وڵاتەی پێی پەیوەستیت دەدۆزرێتەوە، نەک لە DNS ی دابینکەری ئینتەرنێتەکەت؛ بە «پاشەکەوتی داتا»، تاقیکردنەوە ڕاستەوخۆکانیش لە ڕێگەی VPN دەدۆزرێنەوە. ماڵپەڕە ڕاستەوخۆکان هێشتا DNS ی تۆڕەکەی خۆت بەکاردەهێنن.",
   "Based on Foxhole VPN by Diercohen (MIT License)": "لەسەر بنەمای Foxhole VPN ی Diercohen (مۆڵەتی MIT)",
   "TV": "تەلەڤزیۆن",
   "phone": "مۆبایل",

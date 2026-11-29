@@ -25,7 +25,7 @@ export interface Accounts {
   lowSeen: Record<string, string>; // an account's id → the month (its quota's reset) the low-data warning was put away for
 }
 
-const PHONE = process.platform === "android" || (process.platform as string) === "ios"; // no Firefox there: own accounts only
+const PHONE = process.platform === "android"; // no Firefox there: own accounts only
 const configDir = () => join(userHome(), ".config", "foxhole-vpn");
 const accountsFile = () => join(configDir(), "accounts.json");
 const isOwn = (a: unknown): a is OwnAccount => {

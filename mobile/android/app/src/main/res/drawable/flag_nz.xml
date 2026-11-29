@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Made by mobile/scripts/vectors.mjs from gui/renderer/flags/nz.svg: change it there, then run the script again. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="60dp" android:height="60dp"
+    android:viewportWidth="60" android:viewportHeight="60">
+  <path android:pathData="M0,0h60v60h-60Z" android:fillColor="#FF012169" />
+  <group android:scaleX="1" android:scaleY="1" android:translateX="-15" android:translateY="0">
+    <clip-path android:pathData="M15,0h30v30h-30Z" />
+    <path android:pathData="M0,0h60v30h-60Z" android:fillColor="#FF012169" />
+    <path android:pathData="M0,0 60,30M60,0 0,30" android:fillColor="#FF000000" android:strokeColor="#FFFFFFFF" android:strokeWidth="6" />
+    <path android:pathData="M0,0 60,30M60,0 0,30" android:fillColor="#FF000000" android:strokeColor="#FFC8102E" android:strokeWidth="2" />
+    <path android:pathData="M30,0v30M0,15h60" android:fillColor="#FF000000" android:strokeColor="#FFFFFFFF" android:strokeWidth="10" />
+    <path android:pathData="M30,0v30M0,15h60" android:fillColor="#FF000000" android:strokeColor="#FFC8102E" android:strokeWidth="6" />
+  </group>
+  <path android:pathData="M45,46L45.9,48.76L48.8,48.76L46.45,50.47L47.35,53.24L45,51.53L42.65,53.24L43.55,50.47L41.2,48.76L44.1,48.76Z" android:fillColor="#FFC8102E" android:strokeColor="#FFFFFFFF" android:strokeWidth="1" />
+  <path android:pathData="M38,26.4L38.81,28.89L41.42,28.89L39.31,30.42L40.12,32.91L38,31.38L35.88,32.91L36.69,30.42L34.58,28.89L37.19,28.89Z" android:fillColor="#FFC8102E" android:strokeColor="#FFFFFFFF" android:strokeWidth="1" />
+  <path android:pathData="M52,23.6L52.76,25.95L55.23,25.95L53.24,27.4L54,29.75L52,28.3L50,29.75L50.76,27.4L48.77,25.95L51.24,25.95Z" android:fillColor="#FFC8102E" android:strokeColor="#FFFFFFFF" android:strokeWidth="1" />
+  <path android:pathData="M45,8.4L45.81,10.89L48.42,10.89L46.31,12.42L47.12,14.91L45,13.38L42.88,14.91L43.69,12.42L41.58,10.89L44.19,10.89Z" android:fillColor="#FFC8102E" android:strokeColor="#FFFFFFFF" android:strokeWidth="1" />
+</vector>

@@ -1,5 +1,6 @@
 // Sharing Foxhole (share.ts): the settings link there and back, what an import makes of this device's settings, links
-// that aren't one (or a page's zip bomb) refused, and the page with the APK served on the local network.
+// that aren't one (or a page's zip bomb) refused, and the page with the APK served on the local network: a phone's, and a
+// computer's for a phone, as its APK comes, in the app's language.
 import assert from "node:assert";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -50,12 +51,31 @@ assert.deepEqual(plan.split, {
   probe: true,
 });
 assert.deepEqual(plan.relay, theirs.relay);
+// notifications around the VPN: each device's own choice, not shared, not taken from a link, and kept through an import
+assert.equal(parseShared(shareLink(shareData({ ...mine, split: { ...split, push: true } }, false))).split.push, undefined, "not shared");
+assert.equal(importPlan(mine, { split: { ...theirs.split, push: true } }).split.push, undefined, "not taken from a link");
+assert.equal(importPlan({ ...mine, split: { ...mine.split, push: true } }, theirs).split.push, true, "mine kept");
 assert.deepEqual(plan.what, ["VPN relay AKfycbxa…D4Zz, in place of yours", "Split tunneling: Save data, 2 sites"]);
 assert.deepEqual(importPlan(mine, { relay }).what, ["VPN relay AKfycbxa…D4Zz, yours already"]);
 assert.equal(importPlan(mine, { relay }).split, undefined, "no split tunneling: mine as it is");
 assert.deepEqual(importPlan(DEFAULTS, { split: { default: "direct", rules: [{ match: "x.com", via: "vpn" }] } }).what, ["Split tunneling: only the sites listed use the VPN, 1 site"]);
 assert.deepEqual(sharedWhat({ split: { ...split, rules: [split.rules[0]] } }), ["Split tunneling: Iranian sites direct, 1 site"], "the sharer's own view");
 assert.deepEqual(sharedWhat({ split: { default: "vpn", rules: [split.rules[0]] } }, mine), ["Split tunneling: 1 site (0 new)"]);
+
+// Russia's sites direct: there and back, said, and in place of Iran's (a link with neither leaves mine); save data
+// kept for Iran's, unsaid while Russia's are picked
+const ru = { default: "vpn", rules: [{ match: "vk.com", via: "direct" }], smart: "ru" };
+assert.deepEqual(parseShared(shareLink(shareData({ ...DEFAULTS, split: ru }, false))), { split: ru }, "Russia's there and back");
+assert.deepEqual(parseShared(shareLink(shareData({ ...DEFAULTS, split: { default: "vpn", rules: [], smart: "ru" } }, false))), { split: { default: "vpn", rules: [], smart: "ru" } }, "Russia's alone is worth a link");
+assert.equal(parseShared(z({ split: { default: "vpn", rules: [], smart: "xx" } })), null, "no other country: nothing in it");
+assert.deepEqual(sharedWhat({ split: ru }), ["Split tunneling: Russian sites direct, 1 site"]);
+assert.deepEqual(sharedWhat({ split: { ...ru, probe: true } }), ["Split tunneling: Russian sites direct, 1 site"], "save data isn't Russia's");
+assert.deepEqual(importPlan(mine, { split: ru }).split, { default: "vpn", rules: [...split.rules, ru.rules[0]], smart: "ru" }, "Russia's in place of my Iran's");
+assert.deepEqual(importPlan(mine, { split: ru }).what, ["Split tunneling: Russian sites direct, 1 site"]);
+const mineRu = { ...DEFAULTS, split: ru };
+assert.deepEqual(importPlan(mineRu, { split: { default: "vpn", rules: [], probe: true } }).split, { default: "vpn", rules: ru.rules, smart: "ru", probe: true }, "a link without a country: mine stays");
+assert.deepEqual(importPlan(mineRu, { split: { default: "vpn", rules: [], probe: true } }).what, ["Split tunneling: as yours is"], "its save data kept, unsaid with Russia's here");
+assert.deepEqual(importPlan(mineRu, { split: { default: "vpn", rules: [], smart: true } }).split, { default: "vpn", rules: ru.rules, smart: true }, "Iran's in place of my Russia's");
 
 // the page, and the APK
 const dir = mkdtempSync(join(tmpdir(), "foxhole-share-"));
@@ -65,10 +85,13 @@ const server = await serveShare({ name: "Sara's <phone>", version: "9.8.7", apk,
 const home = await fetch("http://127.0.0.1:47598/");
 const html = await home.text();
 assert.equal(home.status, 200);
-assert.match(html, /Raman Fox from Sara&#39;s &#60;phone&#62;/, "its name, escaped");
-assert.match(html, /href="\/RamanFox-9\.8\.7\.apk">Download Raman Fox 9\.8\.7/);
+assert.match(html, /Foxhole from Sara&#39;s &#60;phone&#62;/, "its name, escaped");
+assert.match(html, /href="\/RamanFox-9\.8\.7\.apk">Download Foxhole 9\.8\.7/);
 assert.match(html, /3 MB/);
 assert.match(html, /intent:\/\/settings\?d="\+d\+"#Intent;scheme=foxhole;package=com\.ramanow\.ramanfox;/, "Android opens Raman Fox with the settings");
+assert.doesNotMatch(html, /id="ios"/, "a phone's page has no word for an iPhone");
+assert.match(html, /else if\(false\)setTimeout/, "nor asks again");
+assert.match(html, /<html lang="en">/);
 const got = await fetch("http://127.0.0.1:47598/RamanFox-9.8.7.apk");
 assert.equal(got.headers.get("content-type"), "application/vnd.android.package-archive");
 assert.match(got.headers.get("content-disposition"), /filename="RamanFox-9\.8\.7\.apk"/);
@@ -79,8 +102,46 @@ server.close();
 
 const desktop = await serveShare({ name: "", version: "9.8.7", apk: null, port: 47597 });
 const page = await (await fetch("http://127.0.0.1:47597/")).text();
-assert.doesNotMatch(page, /Download Raman Fox/, "a computer has no APK to give");
+assert.doesNotMatch(page, /Download Foxhole/, "a computer has no APK to give");
 assert.match(page, /releases\/latest/);
 assert.equal((await fetch("http://127.0.0.1:47597/RamanFox-9.8.7.apk")).status, 404);
 desktop.close();
+
+// A computer's page for a phone (the desktop app's "Foxhole on your phone"): the APK as it is at each ask, on its way to
+// the computer, not got, then there, with how the phone signs in from the computer after
+let now = { file: null, version: null, getting: true, progress: null };
+const forPhone = await serveShare({ name: "Dier's laptop", apk: () => now, computer: true, port: 47596 });
+const at = async () => (await fetch("http://127.0.0.1:47596/")).text();
+let p = await at();
+assert.match(p, /<b>Dier&#39;s laptop<\/b> is getting Foxhole for this phone…/, "the page waits while the computer gets it");
+assert.match(p, /else if\(true\)setTimeout\(function\(\)\{location\.reload\(\)\},3000\)/, "asking again every few seconds");
+now = { file: null, version: "9.9.9", getting: true, progress: 42 };
+assert.match(await at(), /is getting Foxhole for this phone: 42%/, "how far it's come");
+now = { file: null, version: null, getting: false, error: "the disk is full" };
+assert.match(await at(), /<b>Dier&#39;s laptop<\/b> couldn't get Foxhole for this phone\. See why there/, "or that it couldn't");
+now = { file: apk, version: "9.9.9" };
+p = await at();
+assert.match(p, /href="\/RamanFox-9\.9\.9\.apk">Download Foxhole 9\.9\.9/, "then its download");
+assert.match(p, /<li>Open Foxhole and tap <b>Sign in from another device<\/b>: <b>Dier&#39;s laptop<\/b> signs it in\.<\/li>/, "and how the phone signs in after");
+assert.match(p, /3 MB, from <b>Dier&#39;s laptop<\/b> over this Wi-Fi/);
+assert.match(p, /else if\(false\)setTimeout/, "no more asking");
+assert.match(p, /<p id="ios" hidden>There's no Foxhole for iPhone\./, "an iPhone's told what works for it");
+assert.equal((await (await fetch("http://127.0.0.1:47596/RamanFox-9.9.9.apk")).arrayBuffer()).byteLength, 3_000_000);
+now = { file: join(dir, "gone.apk"), version: "9.9.9" };
+assert.equal((await fetch("http://127.0.0.1:47596/RamanFox-9.9.9.apk")).status, 404, "a file gone meanwhile isn't given");
+forPhone.close();
+
+// in the app's language: its words (fa.js foxholeWords's tag; a stand-in here), and Persian right to left
+now = { file: apk, version: "9.9.9" };
+const loud = (strings, ...values) => strings.map((s, i) => (i ? String(values[i - 1]) : "") + s.toUpperCase()).join("");
+const persian = await serveShare({ name: "Dier", apk: () => now, computer: true, t: loud, lang: "fa", port: 47595 });
+p = await (await fetch("http://127.0.0.1:47595/")).text();
+assert.match(p, /<html lang="fa" dir="rtl">/);
+assert.match(p, />DOWNLOAD FOXHOLE 9\.9\.9</, "the page's words by the tag");
+assert.match(p, /: <b>Dier<\/b> SIGNS IT IN\./, "with their values as they are");
+assert.match(p, /this\.textContent="COPIED"/, "the script's too");
+persian.close();
+const russian = await serveShare({ name: "", apk: null, lang: "ru", port: 47594 });
+assert.match(await (await fetch("http://127.0.0.1:47594/")).text(), /<html lang="ru">/);
+russian.close();
 console.log("ok - sharing: settings links, imports, the page and the APK");

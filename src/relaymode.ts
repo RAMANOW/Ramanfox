@@ -9,13 +9,16 @@
 import http from "node:http";
 import https from "node:https";
 import net from "node:net";
+import { lookup } from "node:dns/promises";
 import tls from "node:tls";
 import { brotliDecompressSync, gunzipSync, inflateSync } from "node:zlib";
 import type { Connection } from "./connection.js";
 import { parseEnvelope } from "./httprelay.js";
 import { siteContext } from "./mitm.js";
-import { DOH_HOST, question, answerAddrs } from "./dns.js";
+import { DOH_HOST, question, answerAddrs, nxdomain } from "./dns.js";
 import { viaOf, currentSplit, type Split } from "./split.js";
+import { blocked } from "./blocker.js";
+import { YOUTUBE, answerEdited, editedText, readable, youtubeWanted } from "./youtube.js";
 import { log } from "./log.js";
 import { hot } from "./hot.js";
 import { SERVERLIST_URL } from "./serverlist.js";
@@ -48,8 +51,17 @@ export const fronted = (host: string): boolean => [...FRONTED, ...(hot()?.fronte
 /** Google itself, which the censor leaves alone: passed on as it is, to the same front, without our certificate. */
 export const GOOGLE_DIRECT = new Set(["www.google.com", "google.com", "safebrowsing.google.com"]);
 
-/** What relay mode needs of a Connection: the relay, and where Google's front is (none yet: looked up). */
-type Conn = Pick<Connection, "relay" | "server">;
+/** Where a check's connections go (checking): Google's front by its address, what they need to get around global mode's tun, and its undoing. */
+interface Way {
+  ip: string | null;
+  local?: { localAddress?: string; family?: number };
+  done?: () => Promise<void>;
+}
+/**
+ * What relay mode needs of a Connection: the relay, and where Google's front is (none yet: looked up). A check's in
+ * global mode (checking) goes its own way around the tun, on sockets of its own.
+ */
+type Conn = Pick<Connection, "relay" | "server"> & { way?: Promise<Way>; agent?: https.Agent };
 
 /** Where Google's front is dialed: its address pinned in global mode, else looked up. */
 const frontAt = (conn: Conn) => conn.server?.ip ?? conn.server?.hostname ?? FRONT_AT;
@@ -117,19 +129,21 @@ interface Reply {
 }
 
 /** One POST to the script through Google's front; its envelope, or why not. */
-function callScript(conn: Conn, payload: object): Promise<Reply & { q?: Reply[] }> {
+async function callScript(conn: Conn, payload: object): Promise<Reply & { q?: Reply[] }> {
   const relay = conn.relay;
-  if (!relay) return Promise.reject(new Error("relay mode is off"));
+  if (!relay) throw new Error("relay mode is off");
+  const way = conn.way && (await conn.way); // a check's in global mode: around the tun
   const body = JSON.stringify({ k: relay.key, ...payload });
   return new Promise((resolve, reject) => {
     const req = https.request(
       {
-        host: frontAt(conn),
+        host: way?.ip ?? frontAt(conn),
         port: frontPort(conn),
         servername: FRONT,
         method: "POST",
         path: new URL(relay.url).pathname,
-        agent: relayAgent,
+        agent: conn.agent ?? relayAgent,
+        ...way?.local,
         timeout: 90_000,
         headers: { host: SCRIPT, "content-type": "application/json", "content-length": Buffer.byteLength(body), "accept-encoding": "gzip" },
       },
@@ -309,6 +323,7 @@ export async function realIp(conn: Conn, name: string): Promise<string | null> {
 async function answerDns(conn: Conn, q: Buffer): Promise<Buffer> {
   const qi = question(q);
   if (!qi) throw new Error("bad DNS query");
+  if (blocked(qi.name)) return nxdomain(q, qi.end); // Shield: a browser's own DoH
   const real = REAL(qi.name) || viaOf(qi.name) === "direct";
   if (!real && qi.type === 1) return dnsAnswer(q, qi.end, [fakeIp(qi.name)], 2);
   if (!real && [28, 64, 65].includes(qi.type)) return dnsAnswer(q, qi.end, [], 2); // no IPv6 (the tun has none), no HTTPS records (no QUIC, no ECH)
@@ -463,6 +478,12 @@ async function viaRelay(c: Ctx, req: http.IncomingMessage, res: http.ServerRespo
     }
   }
   out = decoded(out, encoding);
+  // Shield's YouTube switch: YouTube Music's answers, its ads taken out (youtube.ts)
+  const type = String(res.getHeader("content-type") ?? "");
+  if (YOUTUBE.has(url.hostname) && youtubeWanted() && /^\s*(text\/html|application\/json)\b/i.test(type)) {
+    const page = /^\s*text\/html/i.test(type) && { csp: String(res.getHeader("content-security-policy") ?? "") };
+    out = Buffer.from(editedText(out.toString("latin1"), url.pathname, page), "latin1");
+  }
   const bodyless = status === 204 || status === 304 || status < 200;
   if (!bodyless) res.setHeader("content-length", out.length);
   res.writeHead(status);
@@ -565,6 +586,9 @@ function pass(r: http.IncomingMessage, res: http.ServerResponse): void {
 
 function viaFront(c: Ctx, req: http.IncomingMessage, res: http.ServerResponse, url: URL): void {
   relayStats.fronted++;
+  const yt = YOUTUBE.has(url.hostname) && youtubeWanted(); // Shield's YouTube switch: its answers edited (youtube.ts)
+  const headers: Record<string, string> = { ...headersOf(req.rawHeaders, (k) => DROP_REQ.has(k) && k !== "content-length"), host: url.host };
+  if (yt && headers["accept-encoding"]) headers["accept-encoding"] = readable(headers["accept-encoding"])!;
   const up = https.request(
     {
       host: frontAt(c.conn),
@@ -572,12 +596,12 @@ function viaFront(c: Ctx, req: http.IncomingMessage, res: http.ServerResponse, u
       servername: FRONT,
       method: req.method,
       path: url.pathname + url.search,
-      headers: { ...headersOf(req.rawHeaders, (k) => DROP_REQ.has(k) && k !== "content-length"), host: url.host },
+      headers,
       agent: frontAgent,
       timeout: 60_000,
       maxHeaderSize: 256 * 1024, // what YouTube sends a browser (policies, origin trials, cookies) runs past Node's 16 KB
     },
-    (r) => pass(r, res),
+    (r) => (yt ? answerEdited(r, res, url.pathname, req.method) : pass(r, res)),
   );
   up.on("timeout", () => up.destroy(new Error("no answer in 60 s")));
   up.on("error", (err) => (log(`relay: ${url.host} via Google's front: ${err.message}`), fail(res, 502, `Couldn't reach ${url.host} through Google: ${err.message}`)));
@@ -620,7 +644,8 @@ function viaTranslate(c: Ctx, req: http.IncomingMessage, res: http.ServerRespons
       r.on("error", () => res.destroy());
       r.on("end", () => {
         if (r.statusCode !== 200) return fail(res, 502, `Google Translate answered HTTP ${r.statusCode} for YouTube Music's page.`);
-        const body = Buffer.from(untranslated(Buffer.concat(chunks).toString("utf8"), req.headers.cookie));
+        const page = untranslated(Buffer.concat(chunks).toString("utf8"), req.headers.cookie);
+        const body = Buffer.from(youtubeWanted() ? editedText(page, url.pathname, { csp: "" }) : page); // Shield's YouTube switch
         res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "content-length": body.length });
         res.end(body);
       });
@@ -643,6 +668,7 @@ async function onRequest(req: http.IncomingMessage, res: http.ServerResponse): P
     return fail(res, 400, "That isn't a URL.");
   }
   const host = url.hostname.toLowerCase();
+  if (blocked(host)) return fail(res, 403, "Shield blocks this site."); // an HTTP proxy's next request, to another site
   if (host === DOH_HOST && url.pathname === "/dns-query" && req.method === "POST") {
     try {
       const a = await answerDns(c.conn, await readBody(req, 65_535));
@@ -729,20 +755,65 @@ export async function relayGet(conn: Conn, url: string, headers: Record<string, 
   return { status: r.s ?? 200, headers: h, body: bodyOf(r) };
 }
 
-/** Checks the relay answers and fetches: Google's own connectivity check, so no other site's outage fails it. */
-export async function relayCheck(conn: Conn): Promise<void> {
-  const r = await relayFetch(conn, { m: "GET", u: "http://www.google.com/generate_204", h: {}, r: false }, false).catch((err: Error) => {
-    throw new Error(relayProblem(err.message) ?? err.message.replace(/^relay: (Exception: )?/, "relay: "));
-  });
-  if (r.s !== 204) throw new Error(`relay: the test page answered HTTP ${r.s}`);
+// ── Checks of the relay: on this network's own internet ─────────────────────────────────────
+
+/** How a check's connections get around global mode's tun to an address: what its sockets need, and what undoes it after. */
+export interface AroundTun {
+  local: { localAddress?: string; family?: number };
+  done: () => Promise<void>;
+}
+let tunUp = (): boolean => false;
+let aroundTun = async (_ip: string): Promise<AroundTun | null> => null;
+/** Global mode's tun, for checks to get around (proxy.ts sets it): whether it's up, and the way around it to an address (null: none now). */
+export function setAroundTun(up: () => boolean, way: (ip: string) => Promise<AroundTun | null>): void {
+  tunUp = up;
+  aroundTun = way;
 }
 
 /**
- * Settings' check of the relay: it answers and fetches with this deployment and key (relayCheck), and its code is current.
+ * Runs a check of the relay on this network's own internet, as the relay goes once it's in use, never through Firefox
+ * VPN: a relay that answered only through the VPN would pass, then fail without it, where it's needed. In global mode
+ * Google's front is looked up and dialed around the tun (through it only where it can't be), on sockets of the check's
+ * own, closed after; `fn` starts meanwhile (a test's first word comes at once). Without global mode, or with a front
+ * given by its address (pinned, or a test's), it goes as any call.
+ */
+async function checking<T>(conn: Conn, fn: (c: Conn) => Promise<T>): Promise<T> {
+  if (conn.way || conn.server?.ip || !tunUp()) return fn(conn);
+  const way = (async (): Promise<Way> => {
+    const ip = await lookup(conn.server?.hostname ?? FRONT_AT, { family: 4 }).then((a) => a.address, () => null);
+    const around = ip ? await aroundTun(ip).catch(() => null) : null;
+    if (ip && !around) log("relay: checked through the tun: connections can't get around it now");
+    return { ip, local: around?.local, done: around?.done };
+  })();
+  const agent = new https.Agent({ keepAlive: true, maxSockets: 16, timeout: 30_000 });
+  try {
+    return await fn({ relay: conn.relay, server: conn.server, way, agent });
+  } finally {
+    agent.destroy();
+    await (await way).done?.().catch(() => {});
+  }
+}
+
+/** Checks the relay answers and fetches (on this network's own internet: checking): Google's own connectivity check, so no other site's outage fails it. */
+export function relayCheck(conn: Conn): Promise<void> {
+  return checking(conn, async (c) => {
+    const r = await relayFetch(c, { m: "GET", u: "http://www.google.com/generate_204", h: {}, r: false }, false).catch((err: Error) => {
+      throw new Error(relayProblem(err.message) ?? err.message.replace(/^relay: (Exception: )?/, "relay: "));
+    });
+    if (r.s !== 204) throw new Error(`relay: the test page answered HTTP ${r.s}`);
+  });
+}
+
+/**
+ * Settings' check of the relay, on this network's own internet (checking): it answers and fetches with this deployment
+ * and key (relayCheck), and its code is current.
  * Only the script, past its key check, answers an address it can't fetch with Apps Script's error naming it ("<" and all),
  * which an older Code.gs can't send back. Says only what it saw: no word on the code when that answer was something else.
  */
-export async function relayVerdict(conn: Conn): Promise<{ tone: "ok" | "warn" | "error"; text: string }> {
+export function relayVerdict(conn: Conn): Promise<{ tone: "ok" | "warn" | "error"; text: string }> {
+  return checking(conn, (c) => verdict(c));
+}
+async function verdict(conn: Conn): Promise<{ tone: "ok" | "warn" | "error"; text: string }> {
   const t = Date.now();
   try {
     const [, code] = await Promise.all([
@@ -781,11 +852,14 @@ const TRIES = 4; // the first with the key, then three more, one at a time: stea
 const SLOW_S = 4; // seconds on average beyond which pages feel slow through it
 
 /**
- * Tests a relay as it's turned on: it answers with its deployment ID and auth key (relayCheck), steadily and how
- * fast over TRIES tries, it reaches Mozilla (the server list, as Firefox VPN does through it), and its script is
- * current. `progress` gets the report after each step.
+ * Tests a relay as it's turned on, on this network's own internet (checking): it answers with its deployment ID and
+ * auth key (relayCheck), steadily and how fast over TRIES tries, it reaches Mozilla (the server list, as Firefox VPN does
+ * through it), and its script is current. `progress` gets the report after each step.
  */
-export async function relayTest(conn: Conn, progress: (r: RelayReport) => void = () => {}): Promise<RelayReport> {
+export function relayTest(conn: Conn, progress: (r: RelayReport) => void = () => {}): Promise<RelayReport> {
+  return checking(conn, (c) => test(c, progress));
+}
+async function test(conn: Conn, progress: (r: RelayReport) => void): Promise<RelayReport> {
   const steps: RelayStep[] = [
     { key: "key", tone: null, text: "Google answers with your deployment ID and auth key" },
     { key: "steady", tone: null, text: "Steady and fast enough" },

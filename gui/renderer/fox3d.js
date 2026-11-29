@@ -2,14 +2,13 @@
 // in a mood for each phase (body[data-phase]): asleep when off, searching while busy, awake and watching the pointer
 // when connected, its eyes glowing in a ring of stars in whole-system mode; looking slowly about while connected with
 // no internet (body[data-lost]); sad, in tears, when the account hasn't turned on Firefox's VPN (body[data-unentitled]).
-// Without WebGL the orb keeps its power icon.
-// Not on Android, nor on iOS 16 and older (.still, app.js), where WebGL in WebKit's GPU process stalls the page's painting for good about a second in.
+// Without WebGL the orb keeps its power icon, and with Reduce Motion (<html data-motion="still">, app.js renderMotion):
+// then it lets go of its WebGL context, so nothing's drawn on the GPU, and takes it again once motion's back. Till the
+// core first says (data-motion none yet, the very first start), it waits.
 (() => {
-  if (document.body.classList.contains("still") || window.foxhole?.platform === "android") return;
   const canvas = document.querySelector("#fox3d");
   const wrap = canvas.closest(".orb-wrap");
-  const gl = canvas.getContext("webgl", { antialias: true, premultipliedAlpha: true });
-  if (!gl) return;
+  let gl = null; // once motion's known, and full
 
   // ── The model: [x, y, z], x right, y up, z toward the viewer; the left half, mirrored for the right ─────────
   // After the icon (its #fox symbol, 64 units across: x = (sx - 32) / 24, y = (32 - sy) / 24), given depth.
@@ -227,8 +226,7 @@
 
   // where the fox looks, easing toward the pointer (-1..1 around it); perk: its ears up while the pointer is on the orb
   const look = { x: 0, y: 0, tx: 0, ty: 0, perk: 0, tperk: 0 };
-  // With less motion asked for, it holds the mood's pose: no time passes, no blinks, no burst
-  const still = matchMedia("(prefers-reduced-motion: reduce)");
+  const full = () => document.documentElement.dataset.motion === "full";
 
   // one-offs: a blink, an ear's twitch, the pop and burst of light on connecting
   const ev = { blink: -9, nextBlink: 1.5, twitch: -9, twitchEar: 0, nextTwitch: 3, pop: 0, popV: 0, burst: -9 };
@@ -239,14 +237,13 @@
   function draw(t, dt) {
     const now = phaseNow();
     if (now !== phase) {
-      if ((phase === "busy" || phase === "lost") && (now === "on" || now === "global") && !still.matches) (ev.popV += 7), (ev.burst = t); // connected, or the internet back
+      if ((phase === "busy" || phase === "lost") && (now === "on" || now === "global")) (ev.popV += 7), (ev.burst = t); // connected, or the internet back
       phase = now;
     }
     const goal = MOODS[phase];
-    const k = still.matches ? 1 : 1 - Math.exp(-dt / 0.45);
+    const k = 1 - Math.exp(-dt / 0.45);
     for (const key in cur) cur[key] += (goal[key] - cur[key]) * k;
     const kl = 1 - Math.exp(-dt / 0.2);
-    if (still.matches) look.x = look.y = look.perk = 0; // facing ahead, not following the pointer
     look.x += (look.tx - look.x) * kl;
     look.y += (look.ty - look.y) * kl;
     look.perk += (look.tperk - look.perk) * kl;
@@ -358,50 +355,85 @@
     Math.abs(ev.pop) + Math.abs(ev.popV) < 0.002 && Math.abs(look.x - look.tx) + Math.abs(look.y - look.ty) + Math.abs(look.perk - look.tperk) < 0.002 &&
     t - ev.blink > 0.17 && t - ev.twitch > 0.32 && t - ev.burst > 1.1;
   function frame(now) {
-    const dt = still.matches ? 0 : Math.min(0.05, (now - last) / 1000 || 0);
+    const dt = Math.min(0.05, (now - last) / 1000 || 0);
     last = now;
     t += dt;
     draw(t, dt);
-    raf = !still.matches && (focused || !settled()) ? requestAnimationFrame(frame) : 0;
+    raf = focused || !settled() ? requestAnimationFrame(frame) : 0;
   }
+  let lost = false; // the context gone: let go of with less motion, or the GPU reset
+  const drawing = () => gl && !lost && full();
   const wake = () => {
-    if (raf) return;
+    if (raf || !drawing()) return;
     last = performance.now();
     raf = requestAnimationFrame(frame);
   };
-  try {
-    init();
-  } catch (err) {
-    console.error("fox3d:", err);
-    return;
+  const stop = () => (cancelAnimationFrame(raf), (raf = 0), wrap.classList.remove("has-fox"));
+  let lose = null; // WEBGL_lose_context: to let go of the context and take it again
+  /** As motion is now: the fox drawn (its context taken the first time), or the power icon in its place, no context kept. */
+  function follow() {
+    if (!full()) {
+      stop();
+      if (gl && !lost) lose?.loseContext(); // its GPU memory back; webglcontextlost follows
+      return;
+    }
+    if (gl === false) return; // no WebGL here
+    if (!gl) return start();
+    if (lost) return lose?.restoreContext(); // webglcontextrestored follows
+    wrap.classList.add("has-fox");
+    wake();
   }
-  wrap.classList.add("has-fox"); // the power icon gives way to the fox
-  // Sized in device pixels, also anew on a display of another scale; a new size clears it, so it's drawn again at once
-  const fit = () => {
-    const [w, h] = [canvas.clientWidth, canvas.clientHeight].map((v) => Math.round(v * devicePixelRatio));
-    if (w === canvas.width && h === canvas.height) return;
-    [canvas.width, canvas.height] = [w, h];
-    if (!raf) draw(t, 0);
-  };
-  new ResizeObserver(fit).observe(canvas);
-  const rescaled = () => matchMedia(`(resolution: ${devicePixelRatio}dppx)`).addEventListener("change", () => (fit(), rescaled()), { once: true });
-  rescaled();
-  const notice = () => still.matches || wake(); // the pointer: nothing to follow when holding still
-  document.addEventListener("pointermove", (e) => {
-    const r = canvas.getBoundingClientRect();
-    look.tx = Math.max(-1, Math.min(1, (e.clientX - (r.left + r.width / 2)) / 420));
-    look.ty = Math.max(-1, Math.min(1, (e.clientY - (r.top + r.height / 2)) / 320));
-    notice();
-  });
-  document.documentElement.addEventListener("pointerleave", () => ((look.tx = look.ty = 0), notice()));
-  const orb = document.querySelector("#orb");
-  orb.addEventListener("pointerenter", () => ((look.tperk = 1), notice()));
-  orb.addEventListener("pointerleave", () => ((look.tperk = 0), notice()));
-  still.addEventListener("change", wake);
+  function start() {
+    gl = canvas.getContext("webgl", { antialias: true, premultipliedAlpha: true }) ?? false;
+    if (!gl) return;
+    try {
+      init();
+    } catch (err) {
+      console.error("fox3d:", err);
+      gl = false;
+      return;
+    }
+    lose = gl.getExtension("WEBGL_lose_context");
+    listen();
+    wrap.classList.add("has-fox"); // the power icon gives way to the fox
+    wake();
+  }
+  new MutationObserver(follow).observe(document.documentElement, { attributes: true, attributeFilter: ["data-motion"] });
+  follow();
+
   window.addEventListener("focus", () => ((focused = true), wake()));
   window.addEventListener("blur", () => (focused = false));
-  new MutationObserver(wake).observe(document.body, { attributes: true, attributeFilter: ["data-phase", "data-unentitled", "data-lost"] });
-  canvas.addEventListener("webglcontextlost", (e) => (e.preventDefault(), cancelAnimationFrame(raf), (raf = 0), wrap.classList.remove("has-fox")));
-  canvas.addEventListener("webglcontextrestored", () => (init(), wrap.classList.add("has-fox"), wake()));
-  wake();
+
+  // Once it's started: what it follows, what it's sized by
+  function listen() {
+    // Sized in device pixels, also anew on a display of another scale; a new size clears it, so it's drawn again at once
+    const fit = () => {
+      const [w, h] = [canvas.clientWidth, canvas.clientHeight].map((v) => Math.round(v * devicePixelRatio));
+      if (w === canvas.width && h === canvas.height) return;
+      [canvas.width, canvas.height] = [w, h];
+      if (!raf && drawing()) draw(t, 0);
+    };
+    new ResizeObserver(fit).observe(canvas);
+    const rescaled = () => matchMedia(`(resolution: ${devicePixelRatio}dppx)`).addEventListener("change", () => (fit(), rescaled()), { once: true });
+    rescaled();
+    document.addEventListener("pointermove", (e) => {
+      const r = canvas.getBoundingClientRect();
+      look.tx = Math.max(-1, Math.min(1, (e.clientX - (r.left + r.width / 2)) / 420));
+      look.ty = Math.max(-1, Math.min(1, (e.clientY - (r.top + r.height / 2)) / 320));
+      wake();
+    });
+    document.documentElement.addEventListener("pointerleave", () => ((look.tx = look.ty = 0), wake()));
+    const orb = document.querySelector("#orb");
+    orb.addEventListener("pointerenter", () => ((look.tperk = 1), wake()));
+    orb.addEventListener("pointerleave", () => ((look.tperk = 0), wake()));
+    new MutationObserver(wake).observe(document.body, { attributes: true, attributeFilter: ["data-phase", "data-unentitled", "data-lost"] });
+    canvas.addEventListener("webglcontextlost", (e) => (e.preventDefault(), (lost = true), stop()));
+    canvas.addEventListener("webglcontextrestored", () => {
+      lost = false;
+      if (!full()) return lose?.loseContext(); // motion reduced meanwhile
+      init();
+      wrap.classList.add("has-fox");
+      wake();
+    });
+  }
 })();

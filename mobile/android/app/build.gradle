@@ -1,18 +1,14 @@
-apply plugin: "com.android.application"
-apply plugin: "org.jetbrains.kotlin.android"
-apply plugin: "com.facebook.react"
-
-react {
-    autolinkLibrariesWithApp()
-}
+apply plugin: "com.android.application" // its Kotlin built in (AGP 9)
+apply plugin: "org.jetbrains.kotlin.plugin.compose"
 
 // Foxhole's version (../../package.json): a.b.c, versionCode a*10000+b*100+c
 def version = new groovy.json.JsonSlurper().parse(file("../../../package.json")).version
 def (major, minor, patch) = version.tokenize(".")*.toInteger()
 // Node for Android and the tunnel, fetched by scripts/prepare.mjs
 def nativeDir = file("../../native")
-def abis = (findProperty("reactNativeArchitectures") ?: "arm64-v8a").split(",")*.trim()
+def abis = (findProperty("abis") ?: "arm64-v8a").split(",")*.trim() // gradle.properties
 // the release key: RAMANFOX_KEYSTORE (a .jks file), RAMANFOX_KEYSTORE_PASSWORD, RAMANFOX_KEY_ALIAS; without it, the debug key
+// (Raman Fox's CI builds with the debug key; the release APK is signed with the Raman Fox key outside CI)
 def keystore = System.getenv("RAMANFOX_KEYSTORE")
 
 android {
@@ -28,7 +24,13 @@ android {
         targetSdkVersion rootProject.ext.targetSdkVersion
         versionCode major * 10000 + minor * 100 + patch
         versionName version
-        externalNativeBuild { cmake { arguments "-DNODE_DIR=${nativeDir}/nodejs-mobile" } }
+        externalNativeBuild {
+            cmake {
+                abiFilters(*abis) // Node's (no 32-bit x86)
+                // libnode.so needs the NDK's libc++_shared.so: in the APK beside it
+                arguments "-DNODE_DIR=${nativeDir}/nodejs-mobile", "-DANDROID_STL=c++_shared"
+            }
+        }
     }
     externalNativeBuild { cmake { path "src/main/cpp/CMakeLists.txt" } }
     // an APK for each kind of processor (Node alone is 60 MB for each), and a universal one
@@ -41,6 +43,10 @@ android {
         }
     }
     packaging { jniLibs { useLegacyPackaging true } } // compressed in the APK
+    buildFeatures { compose true } // the screens (ui/)
+    // -Pstandin: a test build whose core is the stand-in (../../standin), fixed states switched over a local port, for
+    // checking the screens in each of them. Never shipped: debug builds only.
+    if (project.hasProperty("standin")) sourceSets.debug.assets.srcDir(file("../../standin/assets"))
     signingConfigs {
         debug {
             storeFile file("debug.keystore")
@@ -63,13 +69,31 @@ android {
         }
         release {
             signingConfig keystore ? signingConfigs.release : signingConfigs.debug
-            minifyEnabled false
+            // R8: the code shrunk and optimized (Compose's above all), unused resources left out
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro"
         }
     }
 }
 
 dependencies {
-    implementation("com.facebook.react:react-android")
-    implementation("com.facebook.react:hermes-android")
+    // the screens (ui/): Compose's foundation, no Material
+    // 2026.09.00 (Compose 1.12.1): 1.13 needs compileSdk 37.1
+    implementation(platform("androidx.compose:compose-bom:2026.09.00"))
+    implementation("androidx.compose.foundation:foundation")
+    implementation("androidx.compose.ui:ui")
+    implementation("androidx.activity:activity-compose:1.13.0")
+    debugImplementation("androidx.compose.ui:ui-tooling")
+    // Mozilla's sign-in page: its script at document start
+    implementation("androidx.webkit:webkit:1.18.0")
+    // Sign in a TV or phone: the other screen's QR code, scanned without Google Play
+    implementation("androidx.camera:camera-camera2:1.7.0")
+    implementation("androidx.camera:camera-lifecycle:1.7.0")
+    implementation("androidx.camera:camera-view:1.7.0")
+    implementation("com.google.zxing:core:3.5.4")
+    // ui.Words' test on the computer: org.json itself there, where Android's is a stub
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20250517")
     implementation(files("${nativeDir}/hev-socks5-tunnel.aar"))
 }

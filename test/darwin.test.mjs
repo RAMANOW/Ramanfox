@@ -1,6 +1,6 @@
 // Pure-function checks for the macOS global-routing parsers. No root, no network.
 import assert from "node:assert";
-import { parseRouteGet, serviceForDevice, dnsRestoreArgs, macConflictingVpn, parseNetstatDefault, macNeedsRepin } from "../dist/global-darwin.js";
+import { parseRouteGet, serviceForDevice, dnsRestoreArgs, macConflictingVpn, parseNetstatDefault, macNeedsRepin, lentRoutes } from "../dist/global-darwin.js";
 import { pamTouchId } from "../dist/global.js";
 
 const routeGet = `   route to: default
@@ -65,5 +65,41 @@ assert.equal(macNeedsRepin(home, home, viaTun), true, "pin gone: server routes i
 assert.equal(pamTouchId("# sudo: auth account password session\nauth       sufficient     pam_tid.so\nauth       include        sudo_local\n"), true, "Touch ID in /etc/pam.d/sudo");
 assert.equal(pamTouchId("# uncomment following line to enable Touch ID for sudo\n#auth       sufficient     pam_tid.so\n"), false, "commented out (sudo_local.template)");
 assert.equal(pamTouchId("auth       required       pam_opendirectory.so\n"), false, "password only");
+
+// A relay check's routes around the tunnel (lentRoutes): one for the checks on an address, gone as the last ends
+{
+  const ran = [];
+  const pinned = new Set();
+  const lr = lentRoutes(async (argv) => void ran.push(argv.join(" ")), (ip) => pinned.has(ip));
+  const a = await lr.lend("142.250.1.1", ["192.168.1.1"]);
+  const b = await lr.lend("142.250.1.1", ["192.168.1.1"]);
+  assert.deepEqual(ran, ["route -n add -host 142.250.1.1 192.168.1.1"], "one route for two checks");
+  await a();
+  await a();
+  assert.equal(ran.length, 1, "kept while the other runs (an end said twice counts once)");
+  await b();
+  assert.deepEqual(ran.slice(1), ["route -n delete -host 142.250.1.1"], "gone as the last ends");
+  assert.equal(lr.has("142.250.1.1"), null);
+  // pinned for good meanwhile (the relay turned on): it stays
+  ran.length = 0;
+  const c = await lr.lend("142.250.1.2", ["192.168.1.1"]);
+  assert.equal(await lr.has("142.250.1.2"), true);
+  pinned.add("142.250.1.2");
+  await c();
+  assert.deepEqual(ran, ["route -n add -host 142.250.1.2 192.168.1.1"], "a pinned one stays");
+  // a route that can't be added: thrown (the check goes through the tunnel), nothing held
+  const refused = lentRoutes(async (argv) => {
+    if (argv[2] === "add") throw new Error("route: writing to routing socket: File exists");
+  }, () => false);
+  await assert.rejects(refused.lend("142.250.1.3", ["192.168.1.1"]), /File exists/);
+  assert.equal(refused.has("142.250.1.3"), null, "nothing held after a failed add");
+  // the uplink moves, and global mode ends with a check still on it
+  ran.length = 0;
+  const d = await lr.lend("142.250.1.4", ["192.168.1.1"]);
+  await lr.move(["-interface", "en1"]);
+  await lr.clear();
+  await d();
+  assert.deepEqual(ran, ["route -n add -host 142.250.1.4 192.168.1.1", "route -n change -host 142.250.1.4 -interface en1", "route -n delete -host 142.250.1.4", "route -n delete -host 142.250.1.4"], "moved, then gone (again as its check ends: quiet, for an add that came in late)");
+}
 
 console.log("ok - macOS routing parsers");

@@ -1,7 +1,7 @@
 {
   "name": "foxhole-desktop",
   "productName": "Foxhole",
-  "version": "1.3.3",
+  "version": "2.0.0",
   "description": "Foxhole VPN's desktop app: Firefox's free VPN for your whole system (unofficial)",
   "homepage": "https://github.com/Diercohen/foxhole-vpn#readme",
   "author": "Dier Cohen",
@@ -13,7 +13,7 @@
     "core": "npm --prefix .. run build && node -e \"fs.rmSync('dist', { recursive: true, force: true }); fs.cpSync('../dist', 'dist', { recursive: true })\"",
     "start": "npm run core && electron .",
     "dist": "npm run core && electron-builder",
-    "test": "npm run core && node updater.test.mjs && node accounts.test.mjs && node offline.test.mjs && node vpncheck.test.mjs && node relaytest.test.mjs && node autostart.test.mjs && node i18n.test.mjs",
+    "test": "npm run core && node updater.test.mjs && node phoneapk.test.mjs && node accounts.test.mjs && node counting.test.mjs && node motion.test.mjs && node nointl.test.mjs && node offline.test.mjs && node vpncheck.test.mjs && node relaytest.test.mjs && node autostart.test.mjs && node signin.test.mjs && node signinpage.test.mjs && node push.test.mjs && node news.test.mjs && node i18n.test.mjs",
     "flags": "electron flag-icons.mjs"
   },
   "devDependencies": {
@@ -25,13 +25,14 @@
     "productName": "Foxhole",
     "asar": false,
     "directories": { "output": "release" },
-    "files": ["start.js", "main.js", "signinwindow.js", "controller.js", "tray.js", "badge.js", "updater.js", "autostart.js", "preload.cjs", "signin.cjs", "renderer/**/*", "dist/**/*", "build/icon.png", "build/tray/*.png", "build/flags/*.png"],
+    "toolsets": { "appimage": "1.0.3" },
+    "files": ["start.js", "main.js", "signinwindow.js", "signinpage.js", "videoframes.js", "controller.js", "tray.js", "badge.js", "updater.js", "phoneapk.js", "autostart.js", "preload.cjs", "signin.cjs", "renderer/**/*", "dist/**/*", "build/icon.png", "build/tray/*.png", "build/flags/*.png"],
     "mac": { "target": [{ "target": "dmg", "arch": ["arm64", "x64"] }], "category": "public.app-category.utilities", "identity": "-", "hardenedRuntime": false,
       "extendInfo": { "NSCameraUsageDescription": "Foxhole scans another device's QR code with the camera, to sign it in." },
       "artifactName": "${productName}-${version}-${arch}.${ext}" },
     "win": { "target": "nsis" },
     "nsis": { "artifactName": "${productName}-${version}-setup.${ext}" },
-    "appImage": { "artifactName": "${productName}-${version}.${ext}" },
+    "appImage": { "artifactName": "${productName}-${version}.${ext}", "executableArgs": ["--no-sandbox"] },
     "deb": { "artifactName": "foxhole-desktop_${version}_amd64.${ext}" },
     "linux": {
       "target": ["deb", "AppImage"],

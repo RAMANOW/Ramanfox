@@ -5,14 +5,18 @@
 // sends it through the VPN. The device then connects here, on 443 or 80, and the site its first bytes
 // name goes through the VPN (proxy.ts serveByName). Every other name gets the network's own answer and goes direct, on
 // Iran's cheaper data. Only the web and WhatsApp's chat (on 5222 too) come here: a game's or a call's traffic doesn't.
+// With Russia's sites picked in split tunneling (split.ts), the same of Russia's filter and sites, without the
+// sanctioned list, which is Iran's.
 import dgram from "node:dgram";
 import dns from "node:dns";
 import net from "node:net";
 import type { Connection } from "./connection.js";
 import { filteredByName, serveByName, type Target } from "./proxy.js";
-import { currentSplit, ruleFor } from "./split.js";
-import { filterAddress, iranian, knownBlocked, learnBlocked, refreshLists, sanctioned } from "./smart.js";
+import { countryOf, currentSplit, ruleFor } from "./split.js";
+import { filterAddress, local, knownBlocked, learnBlocked, refreshLists, sanctioned } from "./smart.js";
 import { log } from "./log.js";
+import { blocked } from "./blocker.js";
+import { nxdomain } from "./dns.js";
 
 const TTL = 60; // seconds: a device asks again soon after connecting or disconnecting
 const TRIED_MS = 3600_000; // a name's handshake isn't tried again for this long
@@ -96,8 +100,11 @@ const onlyHere = (name: string): boolean => !name.includes(".") || /\.(local|lan
 function needsVpn(name: string): boolean {
   if (onlyHere(name)) return false;
   const rule = ruleFor(currentSplit(), name);
-  return rule ? rule.via === "vpn" : sanctioned(name) || knownBlocked(name);
+  return rule ? rule.via === "vpn" : sanctioned(name, countryOf(currentSplit())) || knownBlocked(name);
 }
+
+/** The country whose sites never need the VPN: the one split tunneling sends direct, else Iran, whose filter this was made for. */
+const home = () => countryOf(currentSplit()) ?? "ir";
 
 /** The network's own DNS server, where this computer asks ("ip" or "ip:port"): the first that isn't this server (`ours`). */
 function upstream(ours: (host: string, port: number) => boolean): { host: string; port: number } | null {
@@ -160,13 +167,13 @@ export async function startSmartDns(
   const tried = new Map<string, { until: number; stopped: Promise<boolean> }>();
   /** Whether the filter stops `name` at its handshake. Once for a device's A, AAAA and HTTPS questions, which come together. */
   const stopped = (name: string, m: Buffer, end: number, to: { host: string; port: number }): Promise<boolean> => {
-    if (onlyHere(name) || ruleFor(currentSplit(), name) || iranian(name)) return Promise.resolve(false);
+    if (onlyHere(name) || ruleFor(currentSplit(), name) || local(home(), name)) return Promise.resolve(false);
     const had = tried.get(name);
     if (had && had.until > Date.now()) return had.stopped;
     if (tried.size >= 5000) tried.clear();
     const verdict = forward(askingA(m, end), to).then((r) => {
       const ip = r && addressesIn(r)[0];
-      if (!ip || iranian(name, ip)) return false;
+      if (!ip || local(home(), name, ip)) return false;
       return filterAddress(ip) || (!homeAddress(ip) && filteredByName(name, o.sites ?? { host: ip, port: 443 }));
     });
     tried.set(name, { until: Date.now() + TRIED_MS, stopped: verdict });
@@ -175,8 +182,9 @@ export async function startSmartDns(
   const reply = async (m: Buffer): Promise<Buffer | null> => {
     const q = questionOf(m);
     if (!q) return null;
+    if (blocked(q.name)) return nxdomain(m, q.end); // Shield, connected or not: the home's devices are spared ads and malware too
     const self = o.vpn() ? o.self() : null;
-    if (self) void refreshLists(); // the sanctioned list if it isn't here yet: connected, it comes through the VPN
+    if (self) void refreshLists(countryOf(currentSplit())); // the sanctioned list if it isn't here yet: connected, it comes through the VPN
     if (self && needsVpn(q.name)) return answerWith(m, q.end, q.type, self);
     const to = upstream(ours);
     const r = to && (await forward(m, to));

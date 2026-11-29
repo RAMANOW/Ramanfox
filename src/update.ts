@@ -33,10 +33,27 @@ const unescape = (s: string) =>
   s.replace(/&(#x[0-9a-f]+|#\d+|amp|lt|gt|quot|apos);/gi, (_, e: string) =>
     e[0] === "#" ? String.fromCodePoint(parseInt(e.slice(e[1] === "x" ? 2 : 1), e[1] === "x" ? 16 : 10)) : ENTITY[e.toLowerCase()]);
 
-/** A run of text and how it's set; `href` only for a link into this repo (all the window may open). */
+/** A run of text and how it's set; `href`: the notes' only for a link into this repo, a post's (news.ts) any its signed feed has, all the window may open. */
 export type Span = { text: string; b?: true; i?: true; code?: true; s?: true; href?: string };
-/** A heading, paragraph, list item (`mark`: "•" or "3.") or code block; `depth`: how many lists it's in. */
-export type Block = { kind: "h" | "p" | "li" | "pre"; depth: number; mark?: string; spans: Span[] };
+/**
+ * A heading, paragraph, list item (`mark`: "•" or "3.") or code block; `depth`: how many lists it's in. A post's
+ * (news.ts) may be a picture too ("img": `src` which, `alt` what it shows, `w` by `h` pixels, `href` where a click on
+ * it goes) or a video ("video": on `site` its `id`, `href` its page, `src` its poster if it has one); their `spans`
+ * are empty.
+ */
+export type Block = {
+  kind: "h" | "p" | "li" | "pre" | "img" | "video";
+  depth: number;
+  mark?: string;
+  spans: Span[];
+  src?: string;
+  alt?: string;
+  w?: number;
+  h?: number;
+  href?: string;
+  site?: "youtube" | "aparat";
+  id?: string;
+};
 export type Notes = { version: string; blocks: Block[] }[];
 
 /** GitHub's release notes (Markdown, as GitHub's HTML) as blocks: up to their Downloads, the update gets the file itself. */

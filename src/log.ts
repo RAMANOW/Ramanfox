@@ -14,6 +14,34 @@ export function log(msg: string): void {
 
 export const onLog = (f: () => void) => void listeners.add(f);
 
+// A line logged again within the minute (an app retrying a site that's down, several times a second) is counted, not
+// logged each time, and the count logged as the minute ends. Else a few such lines push everything else out of the
+// last MAX within two minutes: a phone's whose app retried two names that don't exist, ~8 a second, the connect that
+// had hung long gone from it (2026-11-22).
+const REPEAT_MS = 60_000;
+const repeats = new Map<string, number>(); // logged this minute → how many times more since
+let repeatTimer: ReturnType<typeof setTimeout> | null = null;
+
+/** Logs `msg`, or only counts it when it was logged within the minute (flushCounted says how many). */
+export function logCounted(msg: string): void {
+  const more = repeats.get(msg);
+  if (more !== undefined) return void repeats.set(msg, more + 1);
+  log(msg);
+  if (repeats.size >= 1000) return; // that many different ones: each logged
+  repeats.set(msg, 0);
+  if (repeatTimer) return;
+  repeatTimer = setTimeout(flushCounted, REPEAT_MS);
+  repeatTimer.unref?.();
+}
+
+/** The minute's over (or a test says so): each line counted meanwhile logged once more, with its count. */
+export function flushCounted(): void {
+  if (repeatTimer) clearTimeout(repeatTimer);
+  repeatTimer = null;
+  for (const [msg, more] of repeats) if (more) log(`${msg} (${more} more ${more === 1 ? "time" : "times"} within the minute)`);
+  repeats.clear();
+}
+
 /** Logs each line a child prints, e.g. tun2socks' JSON ({"level","msg"}) as "tun2socks: [info] msg". */
 export function logStream(name: string, stream: NodeJS.ReadableStream): void {
   let rest = "";

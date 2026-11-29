@@ -1,6 +1,5 @@
 <resources>
-    <!-- Raman Fox: its Persian name in the launcher by default (Russian: Raman Fox) -->
-    <string name="app_name">رامان فاکس</string>
+    <string name="app_name">Raman Fox</string>
     <!-- disguise mode's name in the launcher (Disguise.kt) -->
     <string name="calculator">Calculator</string>
     <string name="widget_off">Off</string>
@@ -13,4 +12,8 @@
     <string name="disconnect">Disconnect</string>
     <string name="starting">Starting…</string>
     <string name="widget_description">The month\'s VPN data left, and whether Raman Fox is on</string>
+    <!-- the notification's channel, as Android's settings name it -->
+    <string name="channel">Connection</string>
+    <!-- over Android's settings, for an update: Foxhole is to be allowed to install apps there (Phone.kt apkInstall) -->
+    <string name="allow_installs">Turn on Raman Fox here, then come back</string>
 </resources>

@@ -151,8 +151,13 @@ input { user-select: text; }
   100% { transform: translate(var(--dx), -102vh); opacity: 0; }
 }
 [data-phase="off"] .embers { opacity: 0.45; }
-/* The window out of focus: the backdrop holds still (no GPU spent on it) */
-body.idle .blob, body.idle .embers i, body.idle .ticks { animation-play-state: paused; }
+/* The window out of focus holds still (app.js body.idle): whatever only decorates stops where it is and goes on from
+   there once the window's come back to, as each frame of it is the whole window drawn again, the blurred backdrop and
+   the glass over it too, 60 times a second, for nobody. What says something's under way (the comet, a spinner, a
+   look) goes on, without the dial's sweep. Not with Reduce Motion, where none of these runs. */
+:root:not([data-motion="still"]) body.idle :is(.blob, .embers i, .ticks, .ticks line, .zzz i, .brand .logo, .halo, .ripple, .row.active .state-dot i, .tip .i, .lock-orb, .fox-hero),
+:root:not([data-motion="still"]) body.idle :is(.orb, .row.active .flag, .row.active .state-dot, .pill.update)::before,
+:root:not([data-motion="still"]) body.idle :is(.row.active .state-dot, .pill.update)::after { animation-play-state: paused; }
 
 /* ── Glass ────────────────────────────────────────────────────────────────────────────────── */
 
@@ -191,9 +196,19 @@ body.idle .blob, body.idle .embers i, body.idle .ticks { animation-play-state: p
 }
 body.mac .titlebar { padding-left: 96px; }
 .titlebar button, .titlebar .chip { -webkit-app-region: no-drag; }
+/* its items keep their size, unsqueezed: where they don't all fit, the least needed give way whole (app.js fitBar) */
+.titlebar > * { flex-shrink: 0; }
+.titlebar.tight :is(.word, .ver), .titlebar.tighter .chip.data .txt, .titlebar.tightest .brand { display: none; }
+.titlebar.tighter .chip.data { padding: 0 4px; } /* the ring alone: a button's width */
 .grow { flex: 1; min-width: 0; }
 .brand { display: flex; align-items: center; gap: 10px; }
 .brand .logo { width: 30px; height: 30px; filter: drop-shadow(0 4px 14px rgba(255, 122, 26, 0.55)); animation: bob 6s ease-in-out infinite; }
+/* the logo and the wordmark, one button: only where the version's hidden (app.js renderVerTip), a click on either says
+   it; else they're the bar's, to drag the window by. Pressed, the two shrink as one. */
+.brand-btn { display: flex; align-items: center; gap: inherit; padding: 0; border: 0; border-radius: 10px; background: none;
+  color: inherit; cursor: pointer; -webkit-tap-highlight-color: transparent; transition: scale 0.45s var(--spring); }
+.brand-btn:disabled { cursor: default; -webkit-app-region: drag; }
+.brand-btn:active:not(:disabled) { scale: 0.95; transition-duration: 0.12s; }
 @keyframes bob { 50% { transform: translateY(-2px) rotate(-3deg); } }
 .brand .word { font-size: 19px; font-weight: 750; letter-spacing: -0.02em;
   background: linear-gradient(90deg, #fff, #ffd2b0 55%, #ff9f6b); -webkit-background-clip: text; background-clip: text; color: transparent; }
@@ -221,13 +236,20 @@ body.mac .titlebar { padding-left: 96px; }
   font-size: 13px; font-weight: 800; color: #fff;
   background: linear-gradient(135deg, var(--fox), var(--fox-2)); box-shadow: 0 6px 16px -6px var(--fox-2), inset 0 1px 0 rgba(255, 255, 255, 0.35); }
 .avatar.big { width: 42px; height: 42px; border-radius: 14px; font-size: 17px; }
+.avatar img { width: 100%; height: 100%; object-fit: cover; border-radius: inherit; } /* the account's own picture (app.js avatar) */
 .account .name { max-width: 190px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 600; color: var(--ink-2); }
-.pill.update { padding: 0 14px; color: #fff; font-size: 12.5px; font-weight: 700;
-  background: linear-gradient(135deg, var(--fox), var(--fox-2)); box-shadow: 0 8px 26px -8px var(--fox-2), inset 0 1px 0 rgba(255, 255, 255, 0.3);
-  animation: swap 0.9s var(--out) both, glowPulse 2.6s ease-in-out 0.9s infinite; } /* fades in, then glows softly */
+.pill.update { position: relative; padding: 0 14px; color: #fff; font-size: 12.5px; font-weight: 700;
+  background: linear-gradient(135deg, var(--fox), var(--fox-2)); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.3);
+  animation: swap 0.9s var(--out) both; } /* fades in, then glows softly: */
+/* its glow at rest and at its widest, each drawn once and one faded into the other (as the connected row's dot, below:
+   a shadow that itself grows is drawn again by the page each frame, here for as long as there's an update) */
+.pill.update::before, .pill.update::after { content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none; animation: pulse 2.6s ease-in-out 0.9s infinite; }
+.pill.update::before { box-shadow: 0 8px 26px -8px var(--fox-2); }
+.pill.update::after { box-shadow: 0 8px 34px -4px var(--fox-2); opacity: 0; animation-name: pulse-wide; }
 /* downloading: the button fills from the left as it goes */
 .pill.update.busy { cursor: default; animation: none;
   background: linear-gradient(var(--end), rgba(255, 255, 255, 0.3) var(--p), transparent var(--p)), linear-gradient(135deg, var(--fox), var(--fox-2)); }
+.pill.update.busy::before, .pill.update.busy::after { animation: none; }
 .pill.update span { font-variant-numeric: tabular-nums; }
 @keyframes glowPulse { 50% { box-shadow: 0 8px 34px -4px var(--fox-2), inset 0 1px 0 rgba(255, 255, 255, 0.3); } }
 
@@ -338,7 +360,6 @@ body:not([data-phase="busy"]) .ring { display: none; }
   70% { opacity: 0.6; }
   100% { transform: translate(30px, -54px) rotate(10deg) scale(1.1); opacity: 0; }
 }
-body.idle .zzz i { animation-play-state: paused; }
 .shock { position: absolute; inset: 0; border-radius: 50%; pointer-events: none; border: 2px solid var(--a1);
   box-shadow: 0 0 30px var(--a1); animation: shock 0.9s var(--out) forwards; }
 @keyframes shock { from { transform: scale(0.96); opacity: 0.9; } to { transform: scale(1.6); opacity: 0; } }
@@ -350,7 +371,7 @@ body.idle .zzz i { animation-play-state: paused; }
   background: linear-gradient(92deg, #fff 8%, color-mix(in oklab, var(--a1) 75%, #fff) 58%, color-mix(in oklab, var(--a2) 80%, #fff));
   -webkit-background-clip: text; background-clip: text; color: transparent;
   filter: drop-shadow(0 0 22px color-mix(in oklab, var(--a1) 38%, transparent)); }
-/* WebKit without color-mix (iOS 15 to 16.1) drops whole rules with it: the heading in plain ink, the orb in its two colors */
+/* A browser without color-mix drops whole rules with it: the heading in plain ink, the orb in its two colors */
 @supports not (color: color-mix(in oklab, red, blue)) {
   .status h1 { background: none; color: var(--ink); filter: none; }
   .orb { background: linear-gradient(150deg, var(--a1), var(--a2)); }
@@ -396,7 +417,7 @@ body.idle .zzz i { animation-play-state: paused; }
 /* ── Cards ────────────────────────────────────────────────────────────────────────────────── */
 
 .cards { width: 100%; display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: auto; padding-top: 16px; }
-.card { position: relative; display: flex; align-items: center; gap: 13px; min-width: 0; padding: 12px 14px; border: 0; border-radius: var(--r-md); text-align: left;
+.card { position: relative; display: flex; align-items: center; gap: 13px; min-width: 0; padding: 12px 14px; border: 0; border-radius: var(--r-md); text-align: start;
   background: linear-gradient(160deg, rgba(255, 255, 255, 0.05), rgba(255, 255, 255, 0.02)); box-shadow: inset 0 0 0 1px var(--line);
   transition: transform 0.45s var(--spring), box-shadow 0.35s, background 0.35s; }
 .card:hover { transform: translateY(-2px); box-shadow: inset 0 0 0 1px var(--line-2), 0 18px 40px -22px color-mix(in oklab, var(--a1) 60%, transparent); }
@@ -409,10 +430,30 @@ body.idle .zzz i { animation-play-state: paused; }
 .k { font-size: 10.5px; font-weight: 650; letter-spacing: 0.13em; text-transform: uppercase; color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .card .v { margin-top: 3px; font-size: 15px; font-weight: 680; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
 .card .s { margin-top: 1px; font-size: 12px; color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.card .s .link { padding-block: 0; } /* Show the name: within the line, which is cut */
 .card .v.warn { color: var(--amber); }
 .card .v.dim { color: var(--ink-3); }
 .card.link .chev { color: var(--ink-3); transition: transform 0.4s var(--spring), color 0.3s; }
 .card.link:hover .chev { transform: translateX(calc(3px * var(--x))); color: var(--ink); }
+/* Foxhole on your phone, offered once (app.js renderPhone): the whole row under the others, in the fox's colors */
+.card.promo { grid-column: 1 / -1; padding-block: 10px; background: linear-gradient(135deg, rgba(255, 122, 26, 0.12), rgba(255, 61, 110, 0.06)); box-shadow: inset 0 0 0 1px rgba(255, 140, 80, 0.2); }
+.card.promo[hidden] { display: none; }
+.card.promo:hover { transform: none; }
+.card.promo .ico { color: #ffd0a8; background: linear-gradient(135deg, rgba(255, 122, 26, 0.34), rgba(255, 61, 110, 0.16)); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08), 0 10px 24px -12px var(--fox); }
+.card.promo .k { color: #ffb27a; }
+.card.promo .btn { height: 36px; padding: 0 16px; font-size: 13px; }
+/* a window 1000 px or wider has no room for it under the orb (a 740 px one cuts it off): at the bottom of the Locations,
+   whose list makes room, in place of the tip; its words on lines of their own, its button under them */
+@media (min-width: 1000px) {
+  #c-phone { display: none; }
+  .locations:has(#l-phone:not([hidden])) .tip { display: none; }
+}
+@media (max-width: 999px) { #l-phone { display: none; } }
+#l-phone { flex: none; flex-wrap: wrap; row-gap: 10px; margin: 6px 4px 0; padding: 14px; }
+#l-phone .body { flex-basis: calc(100% - 53px); padding-inline-end: 26px; } /* the icon's 40 and its gap: the button wraps */
+#l-phone :is(.v, .s) { white-space: normal; }
+#l-phone .btn { margin-inline-start: 53px; }
+#l-phone .mini { position: absolute; top: 10px; inset-inline-end: 10px; }
 .mini { flex: none; width: 32px; height: 32px; border: 0; border-radius: 10px; display: grid; place-items: center; color: var(--ink-2);
   background: rgba(255, 255, 255, 0.05); box-shadow: inset 0 0 0 1px var(--line); transition: background 0.25s, color 0.25s, transform 0.3s var(--spring); }
 .mini:hover { background: rgba(255, 255, 255, 0.1); color: var(--ink); transform: scale(1.06); }
@@ -426,18 +467,60 @@ body.idle .zzz i { animation-play-state: paused; }
 
 /* ── Toast ────────────────────────────────────────────────────────────────────────────────── */
 
-.toast { --tone: var(--sky); position: absolute; top: 18px; left: 50%; z-index: 5; display: flex; align-items: center; gap: 10px;
-  max-width: calc(100% - 48px); padding: 9px 16px 9px 13px; border-radius: 16px; font-size: 13px; font-weight: 550;
+/* its button (.toast-go) beside the text when all of it fits on a line next to it, else under it at the end (Home.kt Toast) */
+.toast { --tone: var(--sky); position: absolute; top: 18px; left: 50%; z-index: 5; display: flex; flex-wrap: wrap; align-items: center; gap: 10px; row-gap: 8px;
+  width: max-content; max-width: calc(100% - 48px); padding: 9px 16px 9px 13px; border-radius: 16px; font-size: 13px; font-weight: 550;
   background: rgba(16, 12, 26, 0.75); -webkit-backdrop-filter: blur(20px) saturate(140%); backdrop-filter: blur(20px) saturate(140%);
   box-shadow: inset 0 0 0 1px var(--line-2), 0 18px 40px -18px rgba(0, 0, 0, 0.9), 0 0 30px -14px var(--tone);
   opacity: 0; transform: translate(-50%, -14px) scale(0.96); pointer-events: none; cursor: pointer;
   transition: transform 0.55s var(--spring), opacity 0.35s; }
 .toast.on { opacity: 1; transform: translate(-50%, 0) scale(1); pointer-events: auto; }
 .toast .dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--tone); box-shadow: 0 0 0 3px color-mix(in oklab, var(--tone) 22%, transparent), 0 0 12px var(--tone); }
-.toast span { overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.toast span { overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; max-width: calc(100% - 18px); } /* by its dot, always */
 .toast[data-tone="ok"] { --tone: var(--mint); }
 .toast[data-tone="warn"] { --tone: var(--amber); }
 .toast[data-tone="error"] { --tone: var(--rose); }
+/* what the message offers (controller.js #message's act): connect where it works, or the relay */
+.toast-go { flex: none; margin-inline-start: auto; padding: 6px 12px; border: 0; border-radius: 11px; font: inherit; font-size: 12px; font-weight: 700;
+  color: #08100d; background: linear-gradient(135deg, var(--mint), var(--sky)); cursor: pointer; white-space: nowrap;
+  box-shadow: 0 6px 16px -8px var(--mint), inset 0 1px 0 rgba(255, 255, 255, 0.4); transition: transform 0.2s var(--spring), filter 0.2s; }
+.toast-go:hover { filter: brightness(1.08); transform: translateY(-1px); }
+.toast-go:active { transform: scale(0.97); }
+.toast-go.relay { color: #fff; background: linear-gradient(135deg, #d9a0ff, #9b4dff 55%, #ff5ad8); box-shadow: 0 6px 16px -8px #9b4dff, inset 0 1px 0 rgba(255, 255, 255, 0.3); }
+.toast-go[hidden] { display: none; }
+
+/* ── The Update button's popover (app.js renderUpdateTip) ─────────────────────────────────────────────────────
+
+   Radix's Popover: under the button, centered on it and kept 12 px inside the window; its arrow (an SVG, 20 by 9, a
+   rounded tip, its sides curving into the edge) on the button's middle, clear of the corners (--ax: from the box's
+   left). Solid, so where the arrow meets the box doesn't show: the arrow's bottom covers the box's border there, its
+   sides carry it on. It comes in from the arrow (slideUpAndFade: 400 ms on --out), and goes quicker. The brand's
+   (#ver-tip, app.js renderVerTip) is the same box, under the logo and the wordmark, with the version in it. */
+.popover { --ax: 50%; --edge: color-mix(in oklab, var(--fox) 40%, #120e1d); position: fixed; z-index: 35; top: 0; left: 0;
+  display: flex; align-items: center; gap: 2px; max-width: min(320px, calc(100vw - 24px)); padding: 4px;
+  border: 1px solid var(--edge); border-radius: 16px; background: #120e1d;
+  box-shadow: 0 18px 40px -18px rgba(0, 0, 0, 0.9), 0 0 30px -14px color-mix(in oklab, var(--fox-2) 70%, transparent);
+  transform-origin: var(--ax) 0; opacity: 0; visibility: hidden; transform: translateY(4px) scale(0.96);
+  transition: opacity 0.15s, transform 0.15s, visibility 0s 0.15s; }
+.popover.on { opacity: 1; visibility: visible; transform: none; transition: opacity 0.4s var(--out), transform 0.4s var(--out), visibility 0s; }
+.popover-arrow { position: absolute; top: -9px; left: calc(var(--ax) - 10px); width: 20px; height: 9px; overflow: visible; pointer-events: none; }
+.popover-arrow .fill { fill: #120e1d; }
+.popover-arrow .edge { fill: none; stroke: var(--edge); stroke-width: 1; stroke-linecap: round; stroke-linejoin: round; }
+.popover-go { display: flex; align-items: center; gap: 10px; min-width: 0; padding: 5px 6px; border: 0; border-radius: 12px;
+  background: none; color: var(--ink); font: inherit; text-align: start; cursor: pointer; transition: background 0.2s; }
+.popover-go:hover { background: rgba(255, 255, 255, 0.05); }
+.popover-go .ico { flex: none; width: 34px; height: 34px; display: grid; place-items: center; border-radius: 11px; color: #fff;
+  background: linear-gradient(135deg, var(--fox), var(--fox-2)); box-shadow: 0 6px 16px -6px var(--fox-2), inset 0 1px 0 rgba(255, 255, 255, 0.3); }
+.popover-go .ico .i { width: 17px; height: 17px; }
+.popover .words { min-width: 0; }
+.popover b { display: block; font-size: 13.5px; font-weight: 700; line-height: 1.3; }
+.popover .words span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; font-weight: 650;
+  line-height: 1.3; color: #ffb27a; font-variant-numeric: tabular-nums; }
+.popover .mini { width: 36px; height: 36px; color: var(--ink-3); background: none; box-shadow: none; }
+.popover .mini:hover { background: rgba(255, 255, 255, 0.07); color: var(--ink); }
+.popover .mini .i { width: 15px; height: 15px; }
+.popover > .words { padding: 5px 10px; }
+#ver-tip .words span { color: var(--ink-2); }
 
 /* ── Locations ────────────────────────────────────────────────────────────────────────────── */
 
@@ -445,7 +528,16 @@ body.idle .zzz i { animation-play-state: paused; }
 .loc-head { display: flex; align-items: baseline; justify-content: space-between; padding: 0 10px; }
 .loc-head h2 { font-size: 18px; font-weight: 750; letter-spacing: -0.015em; }
 #loc-count { font-size: 12px; color: var(--ink-3); }
-#c-loc, .loc-head .close { display: none; } /* a phone's: the Locations as a sheet (@media max-width 760px) */
+#loc-count.none { color: #ff8a99; } /* no location answers on this network */
+/* the count, and the look's button beside it (servercheck.ts): which locations answer here, its icon turning while it looks */
+.loc-here { display: inline-flex; align-items: center; gap: 6px; }
+#loc-check { width: 26px; height: 26px; border-radius: 9px; color: var(--ink-3); background: none; box-shadow: none; }
+#loc-check .i { width: 14px; height: 14px; transform-origin: 50% 50%; }
+#loc-check:hover:not(:disabled) { color: var(--ink); background: rgba(255, 255, 255, 0.08); }
+#loc-check:disabled { cursor: default; transform: none; }
+#loc-check.checking .i { animation: spin 1s linear infinite; }
+#loc-check[hidden] { display: none; }
+#c-loc, .loc-head .close { display: none; } /* a narrow window's: the Locations as a sheet (@media max-width 760px) */
 .search { position: relative; display: block; margin: 14px 4px 8px; }
 .search .i { position: absolute; inset-inline-start: 13px; top: 50%; translate: 0 -50%; color: var(--ink-3); width: 17px; height: 17px; pointer-events: none; }
 input:not([type="checkbox"]) { width: 100%; height: 42px; padding: 0 14px; border: 0; border-radius: 14px; outline: none;
@@ -453,7 +545,11 @@ input:not([type="checkbox"]) { width: 100%; height: 42px; padding: 0 14px; borde
   transition: box-shadow 0.3s, background 0.3s; }
 input::placeholder { color: var(--ink-4); }
 input:focus { background: rgba(0, 0, 0, 0.34); box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--a1) 60%, transparent), 0 0 0 4px color-mix(in oklab, var(--a1) 14%, transparent), 0 0 26px -8px var(--a1); }
-.search input { padding-left: 40px; }
+.search input { padding-inline-start: 40px; } /* the icon's side: the right in Persian */
+/* how the list's sorted (index.html #loc-sort): one thumb colour whichever's picked, as wide as the search */
+#loc-sort { display: grid; margin: 0 4px 6px; }
+#loc-sort button { padding: 6px 8px; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#loc-sort[data-v] .thumb { background: linear-gradient(135deg, var(--mint), var(--sky)); box-shadow: 0 6px 18px -6px var(--mint), inset 0 1px 0 rgba(255, 255, 255, 0.4); }
 .list { flex: 1; min-height: 0; overflow-y: auto; padding: 6px 4px 10px;
   -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 10px, #000 calc(100% - 18px), transparent); }
 .row { position: relative; width: 100%; display: grid; grid-template-columns: 36px minmax(0, 1fr) auto 14px; align-items: center; gap: 12px;
@@ -466,6 +562,9 @@ input:focus { background: rgba(0, 0, 0, 0.34); box-shadow: inset 0 0 0 1px color
 .row.active::before { content: ""; position: absolute; inset-inline-start: 0; top: 22%; bottom: 22%; width: 3px; border-radius: 3px;
   background: linear-gradient(var(--a1), var(--a2)); box-shadow: 0 0 12px var(--a1); }
 .row.off { opacity: 0.42; }
+/* its server doesn't answer on this network (servercheck.ts): dimmed, still there to try */
+.row.blocked { opacity: 0.5; }
+.row.blocked:hover { opacity: 0.85; }
 .list .sep { height: 1px; margin: 8px 14px 10px; background: linear-gradient(90deg, transparent, rgba(201, 150, 255, 0.32) 22%, rgba(201, 150, 255, 0.32) 78%, transparent); }
 .row.rise { animation-delay: calc(var(--i) * 28ms + 160ms); animation-duration: 0.8s; }
 .flag { position: relative; width: 36px; height: 36px; border-radius: 50%; overflow: hidden; display: grid; place-items: center; flex: none; background: #1c1628;
@@ -488,20 +587,52 @@ input:focus { background: rgba(0, 0, 0, 0.34); box-shadow: inset 0 0 0 1px color
   box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.28), 0 2px 8px rgba(0, 0, 0, 0.55); }
 .flag.relay { color: #fff; background: linear-gradient(135deg, #d9a0ff, #9b4dff 55%, #ff5ad8); }
 .flag.relay .i { width: 20px; height: 20px; stroke-width: 2.2; }
+/* "Fastest here": the bolt, in the Fastest sort's colors (#loc-sort's thumb) */
+.flag.fastest { color: #08100d; background: linear-gradient(135deg, var(--mint), var(--sky)); }
+.flag.fastest .i { width: 19px; height: 19px; stroke-width: 2.1; fill: currentColor; fill-opacity: 0.18; }
 .flag.code { font-size: 12px; font-weight: 800; letter-spacing: 0.04em; color: var(--ink-2); background: linear-gradient(135deg, #2e2545, #171222); }
 .row .nm { font-size: 14px; font-weight: 640; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .row .cd { margin-top: 1px; font-size: 11px; letter-spacing: 0.08em; color: var(--ink-3); }
+/* after the code: how quickly it answers here, or that it doesn't */
+.row .here { letter-spacing: 0.02em; unicode-bidi: isolate; } /* "NL · 124 ms" in a right-to-left line too */
+.row .here::before { content: "·"; margin: 0 5px; color: var(--ink-4); }
+.here.no { color: #ff8a99; }
+.here.wait { color: var(--ink-4); }
+/* "Fastest here"'s pick, after its flag; then how quickly it answers, and when that was heard */
+.row .to { letter-spacing: 0.02em; }
+.row .to .flag-i { width: 1.1em; height: 1.1em; margin-inline-end: 0.35em; vertical-align: -0.2em; }
+/* none of Firefox VPN's locations answers here: the relay, which goes through Google (app.js renderList) */
+.loc-note { display: flex; align-items: center; gap: 12px; margin: 2px 4px 8px; padding: 11px 12px 11px 14px; border-radius: 16px; font-size: 12px; color: var(--ink-3);
+  background: linear-gradient(135deg, rgba(255, 90, 120, 0.1), rgba(155, 77, 255, 0.1)); box-shadow: inset 0 0 0 1px rgba(255, 138, 153, 0.22); }
+.loc-note b { display: block; margin-bottom: 2px; font-size: 13px; color: #ffb3bd; }
+.loc-note div { flex: 1; min-width: 0; line-height: 1.45; }
+.loc-note .btn { flex: none; height: 32px; padding: 0 12px; font-size: 12px; }
+#c-loc .s.no { color: #ff8a99; }
 .tiers { display: flex; align-items: center; gap: 4px; }
 .tier { font-size: 10px; font-weight: 800; letter-spacing: 0.1em; text-transform: uppercase; padding: 4px 8px; border-radius: 999px; }
 .tier.free, .tier.on { color: #79ffcf; background: rgba(46, 242, 176, 0.1); box-shadow: inset 0 0 0 1px rgba(46, 242, 176, 0.24); }
 .tier.relay { color: #e6c2ff; background: rgba(183, 107, 255, 0.12); box-shadow: inset 0 0 0 1px rgba(183, 107, 255, 0.3); }
 .tier.paid { padding: 4px 2px; color: var(--ink-3); text-decoration: line-through; text-decoration-thickness: 1.5px; }
+.tier.new { position: absolute; top: -7px; inset-inline-end: 14px; padding: 3px 7px; font-size: 9px; color: #ffb27a; background: #2a1810; box-shadow: inset 0 0 0 1px rgba(255, 122, 26, 0.32); } /* the cards' (badges.ts: Shield's New, Split tunneling's Updated): top right, top left in Persian */
+.label .tier.new { position: static; margin-inline-start: 8px; } /* Settings' (Foxhole on your phone): after its name */
+.loc-head h2 .tier.new { position: static; margin-inline-start: 8px; vertical-align: 3px; } /* the Locations' (a wide window has no card for them) */
+.tier.new[hidden] { display: none; }
 .tier.off { color: var(--ink-3); background: rgba(255, 255, 255, 0.05); box-shadow: inset 0 0 0 1px var(--line-2); }
 .tier.none { color: var(--ink-3); letter-spacing: 0.04em; text-transform: none; font-weight: 600; font-size: 11.5px; }
-.state-dot { width: 9px; height: 9px; border-radius: 50%; background: rgba(255, 255, 255, 0.12); justify-self: center; }
-.row.active .state-dot { background: var(--a1); box-shadow: 0 0 0 4px color-mix(in oklab, var(--a1) 22%, transparent), 0 0 14px var(--a1); animation: pulse 2.2s ease-in-out infinite; }
+.state-dot { position: relative; width: 9px; height: 9px; border-radius: 50%; background: rgba(255, 255, 255, 0.12); justify-self: center; }
+/* its glow breathes, as a shadow that grew did (a ring from 4 px at 22% out to 7 px at 8%, a glow from 14 px to 20):
+   the ring a disc that grows and fades, the glow at rest and at its widest each drawn once and one faded into the
+   other. The page draws a shadow that grows again each frame, and this runs for as long as the VPN's connected */
+.row.active .state-dot { background: var(--a1); }
+.row.active .state-dot i { position: absolute; inset: -4px; border-radius: 50%; background: color-mix(in oklab, var(--a1) 22%, transparent); animation: pulse-ring 2.2s ease-in-out infinite; }
+.row.active .state-dot::before, .row.active .state-dot::after { content: ""; position: absolute; inset: 0; border-radius: 50%; animation: pulse 2.2s ease-in-out infinite; }
+.row.active .state-dot::before { box-shadow: 0 0 14px var(--a1); }
+.row.active .state-dot::after { box-shadow: 0 0 20px var(--a1); opacity: 0; animation-name: pulse-wide; }
 .row.connecting .state-dot { width: 14px; height: 14px; background: none; border: 2px solid color-mix(in oklab, var(--a1) 25%, transparent); border-top-color: var(--a1); animation: spin 0.8s linear infinite; }
-@keyframes pulse { 50% { box-shadow: 0 0 0 7px color-mix(in oklab, var(--a1) 8%, transparent), 0 0 20px var(--a1); } }
+.row.connecting .state-dot i, .row.connecting .state-dot::before, .row.connecting .state-dot::after { animation: none; } /* connecting again to the one connected: the glow at rest */
+@keyframes pulse-ring { 50% { transform: scale(1.353); opacity: 0.364; } } /* 17 px across to 23, 22% to 8% */
+@keyframes pulse { 50% { opacity: 0; } }
+@keyframes pulse-wide { 50% { opacity: 1; } }
 .row.skeleton { pointer-events: none; }
 .row.skeleton .flag { background: rgba(255, 255, 255, 0.06); box-shadow: none; }
 .empty { padding: 30px 16px; text-align: center; color: var(--ink-3); }
@@ -576,9 +707,18 @@ input:focus { background: rgba(0, 0, 0, 0.34); box-shadow: inset 0 0 0 1px color
 .hint b { color: var(--ink-2); }
 .hint strong { color: var(--ink); }
 .fine { margin-top: 16px; font-size: 12px; color: var(--ink-3); line-height: 1.55; }
-.fine .link { color: var(--fox); cursor: pointer; text-decoration: underline; text-underline-offset: 2px; } /* a link in fine print, as Import them */
+/* an action inside a line of text (Show the name, Try again, Restart now, Trust it): a grey pill, so it reads as a button and not as more text */
+:is(span, button:not(.card)).link { padding: 1px 9px; margin: 0 1px; border: 0; border-radius: 999px; font: inherit; font-weight: 650; color: var(--ink-2); cursor: pointer; text-decoration: none; white-space: nowrap;
+  background: rgba(255, 255, 255, 0.06); box-shadow: inset 0 0 0 1px var(--line); transition: color 0.2s, background 0.2s, box-shadow 0.2s; }
+:is(span, button:not(.card)).link:hover { color: var(--ink); background: rgba(255, 255, 255, 0.11); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.16); }
+:is(span, button:not(.card)).link:active { background: rgba(255, 255, 255, 0.16); }
+/* a dialog's way out under its buttons (Cancel, Close, Connect anyway): the same pill, bigger */
+:is(span, button).link.fine { align-self: center; padding: 6px 14px; }
+/* the sign-in screens' other languages (app.js langLink): each one set apart, so they go in the page's order, right to
+   left in Persian, as the phone's (Markup.kt FSI), not as one left-to-right run */
+.lang-link .link { unicode-bidi: isolate; }
 .note { font-size: 12.5px; font-weight: 600; min-height: 0; }
-.note:empty, #split-apps-hint:empty { display: none; }
+.note:empty { display: none; }
 .note[data-tone="error"] { color: var(--rose); }
 .note[data-tone="warn"] { color: var(--amber); }
 .note[data-tone="ok"] { color: var(--mint); }
@@ -602,7 +742,7 @@ code { padding: 1px 6px; border-radius: 6px; background: rgba(255, 255, 255, 0.0
 .chip-btn.more { display: inline-flex; align-items: center; gap: 6px; color: var(--ink); background: rgba(255, 255, 255, 0.09); }
 .chip-btn.more .i { width: 15px; height: 15px; }
 /* The app picker: a search over every app, left-aligned, as tall as the window allows */
-.modal .box.picker { width: min(460px, calc(100% - 32px)); height: min(640px, calc(100dvh - 48px - var(--safe-top, 0px) - var(--safe-bottom, 0px))); /* the viewport's: a % would follow the list's length */ padding: 22px 18px 16px; gap: 10px; text-align: left; }
+.modal .box.picker { width: min(460px, calc(100% - 32px)); height: min(640px, calc(100dvh - 48px)); /* the viewport's: a % would follow the list's length */ padding: 22px 18px 16px; gap: 10px; text-align: left; }
 .picker header { display: flex; align-items: flex-start; gap: 12px; padding: 0 4px; }
 .picker header > div { flex: 1; min-width: 0; }
 .picker header p { margin-top: 2px; font-size: 12.5px; color: var(--ink-3); }
@@ -625,9 +765,9 @@ code { padding: 1px 6px; border-radius: 6px; background: rgba(255, 255, 255, 0.0
 .app-list .empty .btn { margin-top: 14px; }
 .picker .hint { padding: 0 4px; font-size: 12px; }
 @media (hover: none) { .app-row .go { opacity: 1; } } /* a finger: no hover to show where it goes */
-/* A short window (a phone on its side with the keyboard up): the list gets the room, not the count and the hint */
+/* A short window: the list gets the room, not the count and the hint */
 @media (max-height: 480px) {
-  .modal .box.picker { height: calc(100dvh - 12px - var(--safe-top, 0px)); padding: 10px 12px 8px; gap: 6px; }
+  .modal .box.picker { height: calc(100dvh - 12px); padding: 10px 12px 8px; gap: 6px; }
   .picker header { align-items: center; }
   .picker h2 { font-size: 17px; }
   .picker header p, .picker #apps-hint:not([data-tone="error"]) { display: none; }
@@ -637,14 +777,47 @@ code { padding: 1px 6px; border-radius: 6px; background: rgba(255, 255, 255, 0.0
 }
 .rule .m.app .app-ico { margin-inline-end: 8px; vertical-align: -4px; }
 .chip-btn:hover { background: rgba(255, 255, 255, 0.1); color: var(--ink); transform: translateY(-1px); }
-/* Smart: Iranian sites direct, and save data */
+/* Smart: a country's sites direct (none, Iran's or Russia's), and save data with Iran's */
 .smart { display: flex; flex-direction: column; gap: 14px; margin-top: 14px; padding: 14px 16px; border-radius: 18px;
   background: linear-gradient(135deg, rgba(255, 194, 71, 0.1), rgba(255, 122, 26, 0.06)); box-shadow: inset 0 0 0 1px rgba(255, 194, 71, 0.2), 0 16px 40px -26px var(--amber); }
 .smart .row-line { gap: 14px; }
 .smart .row-line > div { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; font-size: 12.5px; color: var(--ink-3); }
 .smart b { color: var(--ink); font-size: 13.5px; }
 .smart .dot { flex: none; width: 36px; height: 36px; border-radius: 50%; display: grid; place-items: center; color: var(--amber); background: rgba(255, 194, 71, 0.12); }
+.smart .lead { flex: none; display: grid; }
+.smart .lead > * { animation: pop 0.5s var(--spring); }
 .smart [data-tone="warn"] { color: var(--amber); }
+/* the picker under its words, the box's whole width, its options shared out alike; none's thumb a quiet grey, a
+   country's the box's amber */
+.smart .seg { display: grid; align-self: stretch; margin-top: -4px; }
+#smart[data-v="0"] .thumb { background: rgba(255, 255, 255, 0.1); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12); }
+#smart[data-v="0"] button:nth-of-type(1) { color: var(--ink); }
+/* save data with Russia's: greyed, its words still readable */
+.smart .row-line.off .dot { color: var(--ink-3); background: rgba(255, 255, 255, 0.06); }
+.smart .row-line.off b { color: var(--ink-2); }
+#smart[data-v="2"] .thumb { background: linear-gradient(135deg, var(--amber), var(--fox)); box-shadow: 0 6px 18px -6px var(--fox), inset 0 1px 0 rgba(255, 255, 255, 0.4); }
+/* Shield: block lists, laid out as Windscribe's R.O.B.E.R.T. */
+.shield-info { display: flex; align-items: flex-start; gap: 12px; padding: 12px 14px; border-radius: 16px; font-size: 12.5px; line-height: 1.5; color: var(--ink-2);
+  background: rgba(255, 255, 255, 0.035); box-shadow: inset 0 0 0 1px var(--line); }
+.shield-info .i { flex: none; width: 20px; height: 20px; margin-top: 1px; color: var(--mint); }
+.shield-lists { display: flex; flex-direction: column; border-radius: 18px; background: rgba(255, 255, 255, 0.025); box-shadow: inset 0 0 0 1px var(--line); }
+.shield-row { gap: 14px; padding: 11px 14px; }
+.shield-row + .shield-row { border-top: 1px solid var(--line); }
+.shield-row > div { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; font-size: 12px; color: var(--ink-3); }
+.shield-row b { color: var(--ink); font-size: 13.5px; font-weight: 650; }
+.shield-row .dot { flex: none; width: 36px; height: 36px; border-radius: 50%; display: grid; place-items: center; color: var(--ink-3); background: rgba(255, 255, 255, 0.06); transition: color 0.3s, background 0.3s; }
+.shield-row.on .dot { color: var(--mint); background: rgba(46, 242, 176, 0.12); }
+.shield-row [data-tone="on"] { color: var(--mint); }
+.shield-row [data-tone="warn"] { color: var(--amber); }
+.shield-row button.link { width: max-content; }
+#shield-youtube { margin-bottom: 10px; }
+#shield-custom summary { cursor: pointer; list-style: none; }
+#shield-custom summary::-webkit-details-marker { display: none; }
+#shield-custom summary .chev { margin-inline-start: auto; color: var(--ink-3); transition: transform 0.3s var(--out); } /* RTL flips it as every chevron */
+#shield-custom[open] summary .chev { transform: rotate(90deg); }
+#shield-custom form { display: flex; flex-direction: column; gap: 8px; }
+.via.block { color: #ff9aaa; background: rgba(255, 90, 118, 0.12); box-shadow: inset 0 0 0 1px rgba(255, 90, 118, 0.32), 0 0 16px -8px var(--rose); }
+.via.allow { color: #79ffcf; background: rgba(46, 242, 176, 0.12); box-shadow: inset 0 0 0 1px rgba(46, 242, 176, 0.3), 0 0 16px -8px var(--mint); }
 /* Blocked or sanctioned? The typed site's check */
 .check { --tone: var(--ink-2); display: flex; align-items: center; gap: 14px; padding: 14px 16px; border-radius: 18px; animation: pop 0.6s var(--spring);
   background: color-mix(in srgb, var(--tone) 7%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tone) 22%, transparent); }
@@ -682,7 +855,7 @@ code { padding: 1px 6px; border-radius: 6px; background: rgba(255, 255, 255, 0.0
 .via:hover { transform: scale(1.06); }
 .via.vpn { color: #79ffcf; background: rgba(46, 242, 176, 0.12); box-shadow: inset 0 0 0 1px rgba(46, 242, 176, 0.3), 0 0 16px -8px var(--mint); }
 .via.direct { color: #ffd27a; background: rgba(255, 194, 71, 0.12); box-shadow: inset 0 0 0 1px rgba(255, 194, 71, 0.32), 0 0 16px -8px var(--amber); }
-.rules .empty { padding: 22px 16px; border-radius: 16px; background: rgba(255, 255, 255, 0.025); box-shadow: inset 0 0 0 1px var(--line); font-size: 12.5px; }
+.rules .empty { margin-top: 10px; padding: 22px 16px; border-radius: 16px; background: rgba(255, 255, 255, 0.025); box-shadow: inset 0 0 0 1px var(--line); font-size: 12.5px; }
 
 .wizard-btn { align-self: flex-start; }
 .share-box { display: flex; flex-direction: column; gap: 8px; }
@@ -718,19 +891,23 @@ code { padding: 1px 6px; border-radius: 6px; background: rgba(255, 255, 255, 0.0
 .choice > span { display: flex; flex-direction: column; gap: 3px; }
 .choice b { font-size: 14.5px; font-weight: 700; }
 .choice span span { font-size: 12.5px; color: var(--ink-3); line-height: 1.45; }
+.tg-card { --a1: #2aabee; --a2: #229ed9; } /* Telegram's blue, whichever the phase */
+.tg-card .ico { border-radius: 50%; background: none; box-shadow: 0 10px 24px -12px var(--a1); } /* the logo is the tile */
+.tg-card .ico .i { width: 40px; height: 40px; }
 .about .logo { width: 40px; height: 40px; filter: drop-shadow(0 6px 16px rgba(255, 122, 26, 0.5)); }
-.about .link { color: var(--fox); cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
 
 .logs { flex: 1; overflow: auto; padding: 14px 22px 22px; font-family: var(--mono); font-size: 12px; line-height: 1.7; user-select: text; }
 .logs .ln { white-space: pre-wrap; word-break: break-word; color: var(--ink-2); animation: fadeIn 0.4s var(--out); }
 .logs .ln time { color: var(--ink-4); margin-right: 10px; }
+.logs .ln.hit { margin: 2px -8px; padding: 2px 8px; border-radius: 8px; outline: none; color: var(--ink);
+  background: color-mix(in oklab, var(--rose) 18%, transparent); box-shadow: inset 2px 0 0 var(--rose); }
 .logs .empty { margin-top: 40px; font-family: var(--font); }
 @keyframes fadeIn { from { opacity: 0; transform: translateY(4px); } }
 
 /* ── Password popup ───────────────────────────────────────────────────────────────────────── */
 
 .modal { position: fixed; inset: 0; z-index: 60; display: grid; place-items: center; pointer-events: none; }
-#notice-modal, #wifi-modal, #take-modal, #wizard, #relaywait-modal, #tvwait-modal { z-index: 80; } /* above the sign-in screens (.overlay): an account signed in to again from there, a relay imported, set up or brought before signing in */
+#notice-modal, #wifi-modal, #take-modal, #wizard, #tvwait-modal { z-index: 80; } /* above the sign-in screens (.overlay): an account signed in to again from there, a relay imported or set up before signing in */
 .modal .box { width: min(420px, calc(100% - 40px)); padding: 30px 28px 24px; text-align: center; display: flex; flex-direction: column; gap: 14px;
   background: linear-gradient(160deg, rgba(38, 30, 56, 0.9), rgba(17, 14, 28, 0.94)); -webkit-backdrop-filter: blur(40px) saturate(160%); backdrop-filter: blur(40px) saturate(160%);
   opacity: 0; transform: translateY(24px) scale(0.92); transition: transform 0.6s var(--spring), opacity 0.35s; }
@@ -744,9 +921,9 @@ code { padding: 1px 6px; border-radius: 6px; background: rgba(255, 255, 255, 0.0
 .modal .howto { width: min(240px, 70%); align-self: center; border-radius: 14px; box-shadow: 0 10px 40px rgba(0, 0, 0, 0.5); }
 #unentitled-modal p b { color: var(--ink); }
 .modal .actions .btn { flex: 1; }
-/* a phone's "Get it from your computer" is long: the buttons wrap where they don't fit side by side, the relay's on top */
-:is(#blocked-modal, #relay-modal) .actions { flex-wrap: wrap-reverse; }
-:is(#blocked-modal, #relay-modal) .actions .btn { flex: 1 1 auto; }
+/* the buttons wrap where they don't fit side by side, the primary (the relay's) on top */
+:is(#blocked-modal, #relay-modal, #count-modal) .actions { flex-wrap: wrap-reverse; }
+:is(#blocked-modal, #relay-modal, #count-modal) .actions .btn { flex: 1 1 auto; }
 /* The relay's setup: a wide modal over Settings, a step at a time */
 .wizard, .modal.backdrop { background: rgba(7, 6, 12, 0.55); opacity: 0; transition: opacity 0.35s; }
 .wizard.on, .modal.backdrop.on { opacity: 1; }
@@ -801,6 +978,7 @@ code { padding: 1px 6px; border-radius: 6px; background: rgba(255, 255, 255, 0.0
 #notes-modal .box { width: min(480px, calc(100% - 40px)); }
 .notes { max-height: min(340px, 50dvh); overflow-y: auto; text-align: left; font-size: 13.5px; color: var(--ink-2); line-height: 1.55; padding-right: 6px; }
 .notes > * { margin: 0; }
+.notes-tg { margin: 12px 0 0; text-align: center; }
 .notes > * + * { margin-top: 6px; }
 .notes h3 { font-size: 13px; font-weight: 700; color: var(--ink); }
 .notes > * + h3 { margin-top: 14px; }
@@ -813,7 +991,67 @@ code { padding: 1px 6px; border-radius: 6px; background: rgba(255, 255, 255, 0.0
 .notes code { font: 12.5px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; padding: 1px 5px; border-radius: 5px; background: rgba(255, 255, 255, 0.08); }
 .notes pre { white-space: pre-wrap; padding: 8px 10px; border-radius: 8px; background: rgba(255, 255, 255, 0.06); }
 .notes pre code { padding: 0; background: none; }
-.notes .link { text-decoration: underline; text-underline-offset: 2px; }
+
+/* ── Foxhole's news (app.js showPost, drawPosts; news.ts): a post's dialog, and Settings → News ─────────────────────
+   A post reads in its own language's direction (its dir, set with it), whichever the window's is. Its words take the
+   room the window has: the title and the buttons stay, the words between them scroll. */
+#post-modal .box { width: min(540px, calc(100% - 40px)); max-height: calc(100dvh - 40px); padding-top: 24px; gap: 12px; }
+.modal p.kicker { display: flex; align-items: center; justify-content: center; gap: 7px; font-size: 11px; font-weight: 700; line-height: 1.2; letter-spacing: 0.12em; text-transform: uppercase; color: #ffb27a; }
+.kicker .i { width: 15px; height: 15px; }
+.kicker #post-date { font-weight: 600; letter-spacing: 0.02em; text-transform: none; color: var(--ink-3); }
+.kicker #post-date::before { content: "·"; margin-inline-end: 7px; }
+#post-title { line-height: 1.3; overflow-wrap: anywhere; }
+.notes.post { flex: 0 1 auto; min-height: 60px; max-height: none; padding: 2px 0; padding-inline-end: 6px; font-size: 14px; line-height: 1.6; overflow-wrap: anywhere; }
+#post-body[dir="ltr"] { direction: ltr; text-align: left; }
+#post-body[dir="rtl"] { direction: rtl; text-align: right; }
+.notes.post > * + * { margin-top: 10px; }
+.notes.post > .li + .li { margin-top: 4px; }
+.notes.post :is(p, .li) { padding-left: 0; padding-inline-start: calc(var(--d, 0) * 1.1em); }
+.notes.post :is(p, .li, h4) { white-space: pre-line; } /* a line's end written in the words (markdown.ts: two spaces, or a \) ends the line here too */
+.notes.post h4 { font-size: 15px; }
+.notes.post > * + h4 { margin-top: 16px; }
+.notes.post .link { white-space: normal; }
+/* a picture, at its own shape from the start (the feed has its size): the words don't jump as it comes */
+.pic { position: relative; display: block; width: min(100%, calc(var(--w) * 1px), calc(340px * var(--w) / var(--h))); aspect-ratio: var(--w) / var(--h); margin-inline: auto; padding: 0; border: 0; border-radius: 12px; overflow: hidden;
+  color: inherit; font: inherit; background: rgba(255, 255, 255, 0.05); box-shadow: inset 0 0 0 1px var(--line); }
+.pic img, .video img { display: block; width: 100%; height: 100%; object-fit: cover; animation: still-in 0.35s ease-out both; }
+:is(.pic, .video .play).wait { background: linear-gradient(90deg, rgba(255, 255, 255, 0.04) 0%, rgba(255, 255, 255, 0.1) 50%, rgba(255, 255, 255, 0.04) 100%) 0 0 / 200% 100%; animation: shimmer 1.6s linear infinite; }
+.pic.none { display: grid; place-items: center; aspect-ratio: auto; min-height: 56px; padding: 12px 16px; font-size: 12.5px; color: var(--ink-3); text-align: center; } /* it didn't come: what it shows, in words */
+button.pic { cursor: pointer; transition: box-shadow 0.25s; }
+button.pic:hover { box-shadow: inset 0 0 0 1px var(--line-2), 0 14px 34px -18px var(--fox); }
+/* a video: its poster and a play button, till that's pressed; then YouTube's or Aparat's own player in their place */
+.video { position: relative; width: 100%; aspect-ratio: 16 / 9; border-radius: 12px; overflow: hidden; background: #0b0912; box-shadow: inset 0 0 0 1px var(--line); }
+.video .play { position: absolute; inset: 0; width: 100%; height: 100%; padding: 0; border: 0; display: grid; place-items: center; cursor: pointer; color: #fff; font: inherit;
+  background: radial-gradient(120% 90% at 50% 40%, rgba(255, 122, 26, 0.22), rgba(255, 61, 110, 0.08) 45%, transparent 75%), #0b0912; }
+.video .play img { position: absolute; inset: 0; }
+.video .play::before { content: ""; position: absolute; inset: 0; z-index: 1; background: linear-gradient(180deg, rgba(7, 6, 12, 0.05), rgba(7, 6, 12, 0.45)); transition: opacity 0.3s; }
+.video .play:hover::before { opacity: 0.6; }
+.video .knob { position: relative; z-index: 2; width: 62px; height: 62px; border-radius: 50%; display: grid; place-items: center; background: linear-gradient(135deg, var(--fox), var(--fox-2));
+  box-shadow: 0 16px 40px -10px rgba(0, 0, 0, 0.8), inset 0 1px 0 rgba(255, 255, 255, 0.4); transition: transform 0.4s var(--spring); }
+.video .play:hover .knob { transform: scale(1.08); }
+.video .knob .i { width: 26px; height: 26px; margin-left: 3px; stroke: none; }
+.video .site { position: absolute; z-index: 2; top: 10px; inset-inline-start: 10px; padding: 3px 9px; border-radius: 999px; font-size: 11px; font-weight: 700; letter-spacing: 0.02em; color: #fff; background: rgba(7, 6, 12, 0.62); }
+.video iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; background: #000; }
+.notes.post .video-cap { display: flex; align-items: baseline; justify-content: space-between; gap: 6px 12px; flex-wrap: wrap; margin-top: 6px; padding: 0; font-size: 12.5px; color: var(--ink-3); }
+.notes.post .video-cap .link { margin-inline-start: auto; }
+.video-cap .link .i { width: 13px; height: 13px; margin-inline-end: 5px; vertical-align: -2px; }
+.notes.post .video-note { margin-top: 4px; padding: 0; font-size: 12px; color: var(--ink-3); }
+#post-modal .actions { flex-wrap: wrap-reverse; }
+#post-modal .actions .btn { flex: 1 1 auto; height: auto; min-height: 42px; padding-block: 8px; white-space: normal; overflow-wrap: anywhere; }
+/* Settings' card, in the fox's colors whichever the phase; the list */
+.news-card { --a1: #ff7a1a; --a2: #ff3d6e; width: 100%; cursor: pointer; }
+.posts { display: flex; flex-direction: column; gap: 8px; }
+.post-row { display: flex; align-items: center; gap: 12px; width: 100%; padding: 13px 12px 13px 16px; border: 0; border-radius: 16px; text-align: start; color: var(--ink); font: inherit; cursor: pointer;
+  background: rgba(255, 255, 255, 0.035); box-shadow: inset 0 0 0 1px var(--line); transition: background 0.2s, box-shadow 0.2s; }
+.post-row:hover { background: rgba(255, 255, 255, 0.07); box-shadow: inset 0 0 0 1px var(--line-2); }
+.post-row.fresh { background: rgba(255, 122, 26, 0.07); box-shadow: inset 0 0 0 1px rgba(255, 122, 26, 0.3); }
+.post-row .grow { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.post-row .when { display: flex; align-items: center; gap: 8px; font-size: 11.5px; color: var(--ink-3); }
+.post-row .when .tier.new { position: static; }
+.post-row b { font-size: 14.5px; font-weight: 700; line-height: 1.35; overflow-wrap: anywhere; }
+.post-row .ex { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; font-size: 12.5px; line-height: 1.5; color: var(--ink-3); overflow-wrap: anywhere; }
+.post-row .chev { flex: none; color: var(--ink-3); transition: transform 0.4s var(--spring), color 0.3s; }
+.post-row:hover .chev { transform: translateX(calc(3px * var(--x))); color: var(--ink); }
 #manual-modal code { overflow-wrap: anywhere; }
 .lock-orb { width: 66px; height: 66px; margin: 0 auto 2px; border-radius: 22px; display: grid; place-items: center; color: #fff;
   background: linear-gradient(135deg, var(--amber), var(--fox) 55%, var(--fox-2));
@@ -836,12 +1074,11 @@ code { padding: 1px 6px; border-radius: 6px; background: rgba(255, 255, 255, 0.0
 .sheet.on .relay-zone { animation: rise 0.8s var(--out) 180ms both; } /* rises as one */
 .sheet.on .relay-zone .group { animation: none; }
 /* the relay's own buttons, and the data ring counting its requests */
-#trust-modal .btn.primary, #relay-modal .btn.primary, #cert-group .btn.primary, #relay-get, .relay-send .btn.primary, #blocked-modal .btn.primary, #notice-modal.relay .btn.primary { background: linear-gradient(135deg, #b76bff, #ff6bd6); }
-#trust-modal .btn.primary:hover, #relay-modal .btn.primary:hover, #relay-get:hover, #blocked-modal .btn.primary:hover, #notice-modal.relay .btn.primary:hover { box-shadow: 0 14px 38px -10px #b76bff, inset 0 1px 0 rgba(255, 255, 255, 0.35); }
-/* Mozilla blocked or refusing the country: the relay's way through, in its purple (an iPhone has no relay: its own colors); and a relay come from another device */
-body:not(.ios) #blocked-modal .lock-orb, #notice-modal.relay .lock-orb { background: linear-gradient(135deg, #e6b3ff, #b76bff 55%, #ff6bd6); box-shadow: 0 18px 44px -12px #b76bff, inset 0 1px 0 rgba(255, 255, 255, 0.45); }
-:is(#blocked-modal, #relaywait-modal) .steps li::before { background: linear-gradient(135deg, #b76bff, #ff6bd6); box-shadow: 0 6px 16px -6px #b76bff; }
-#blocked-steps { padding: 0; }
+#trust-modal.relay .btn.primary, #relay-modal .btn.primary, #cert-group .btn.primary, .relay-send .btn.primary, #blocked-modal .btn.primary, #notice-modal.relay .btn.primary { background: linear-gradient(135deg, #b76bff, #ff6bd6); }
+#trust-modal.relay .btn.primary:hover, #relay-modal .btn.primary:hover, #blocked-modal .btn.primary:hover, #notice-modal.relay .btn.primary:hover { box-shadow: 0 14px 38px -10px #b76bff, inset 0 1px 0 rgba(255, 255, 255, 0.35); }
+/* Mozilla blocked or refusing the country: the relay's way through, in its purple; and a relay come from another device */
+#blocked-modal .lock-orb, #notice-modal.relay .lock-orb { background: linear-gradient(135deg, #e6b3ff, #b76bff 55%, #ff6bd6); box-shadow: 0 18px 44px -12px #b76bff, inset 0 1px 0 rgba(255, 255, 255, 0.45); }
+#blocked-modal .steps li::before { background: linear-gradient(135deg, #b76bff, #ff6bd6); box-shadow: 0 6px 16px -6px #b76bff; }
 #relay-more { margin-top: 2px; }
 body[data-relay] #g-ring stop:first-child { stop-color: #b76bff; }
 body[data-relay] #g-ring stop:last-child { stop-color: #ff6bd6; }
@@ -849,8 +1086,7 @@ body[data-relay] #g-ring stop:last-child { stop-color: #ff6bd6; }
 #offline-modal .lock-orb { background: linear-gradient(135deg, #ffe08a, var(--amber) 48%, #ff9f1a); box-shadow: 0 18px 44px -12px var(--amber), inset 0 1px 0 rgba(255, 255, 255, 0.5); }
 #offline-modal .waiting { align-self: center; justify-content: center; margin: 0; text-align: start; }
 #offline-modal .waiting .spin { flex: none; border-top-color: var(--amber); }
-#offline-anyway { align-self: center; margin-top: 0; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
-#offline-anyway:hover { color: var(--ink-2); }
+#offline-anyway { margin-top: 0; }
 /* A relay's test (app.js renderRelayTest): its steps, each ✓, ! or ✕ once done, a spinner while under way */
 .relay-steps { list-style: none; display: flex; flex-direction: column; gap: 8px; padding: 0; margin: 2px 0; text-align: start; }
 .relay-steps li { display: flex; align-items: flex-start; gap: 10px; font-size: 13.5px; line-height: 1.4; color: var(--ink-2); }
@@ -949,7 +1185,7 @@ kbd { font-family: var(--mono); font-size: 12px; padding: 1px 6px; border-radius
   .stage { grid-template-columns: minmax(0, 1fr) clamp(300px, calc(74vw - 440px), 388px); } /* 34vw again at 1100 */
 }
 /* 761 to 999 px (two columns would cut the Proxy card's address): one column, the cards two by two under the orb. Tall,
-   the Locations below, in two columns; short, a sheet from the side that the Location card opens (as a phone's). Shorter
+   the Locations below, in two columns; short, a sheet from the side that the Location card opens (as a narrower one's). Shorter
    than all of it: the column scrolls. */
 @media (min-width: 761px) and (max-width: 999px) {
   .ver { display: none; }
@@ -975,7 +1211,7 @@ kbd { font-family: var(--mono); font-size: 12px; padding: 1px 6px; border-radius
     box-shadow: 30px 0 90px -30px rgba(0, 0, 0, 0.9), inset 0 1px 0 rgba(255, 255, 255, 0.07), inset 0 0 0 1px rgba(255, 255, 255, 0.06); }
   [dir="rtl"] .locations.on { transform: none; }
   .loc-head { align-items: center; gap: 10px; }
-  #loc-count { margin-inline-start: auto; }
+  .loc-here { margin-inline-start: auto; }
   .loc-head .close { display: inline-flex; }
 }
 /* and with the smaller orb (above), a little less room around it: the three rows of cards fit in a 740 px window */
@@ -988,16 +1224,20 @@ kbd { font-family: var(--mono); font-size: 12px; padding: 1px 6px; border-radius
   .stage { grid-template-rows: minmax(min-content, 1fr); overflow-y: auto; }
 }
 
-/* A phone (the Android app, mobile/): one column that scrolls, panels from the bottom. Also a phone on its side or a
-   small tablet (short, by touch), and a desktop window this narrow (main.js's minWidth is a phone's); a TV has no touch.
-   --safe-*: the room the system's bars and a camera's cutout take, as the app passes it (App.tsx). */
+/* A narrow window (main.js's minWidth is narrower), or a short one by touch: one column that scrolls, panels from the bottom. */
 @media (max-width: 760px), (max-height: 600px) and (pointer: coarse) {
   html, body { height: auto; min-height: 100%; }
-  body { display: block; overflow: hidden auto; padding: var(--safe-top, 0px) var(--safe-right, 0px) var(--safe-bottom, 0px) var(--safe-left, 0px); }
-  /* the status bar over the page as it scrolls: glass */
-  body::before { content: ""; position: fixed; z-index: 30; top: 0; left: 0; right: 0; height: var(--safe-top, 0px);
+  body { display: block; overflow: hidden auto; }
+  /* the title bar stays on top, glass once the page is under it (::after; without scroll timelines, from the start), and
+     what's scrolled to (a control focused) stops below it */
+  body::after { content: ""; position: fixed; z-index: 30; top: 0; left: 0; right: 0; height: 60px;
     background: rgba(7, 6, 12, 0.72); -webkit-backdrop-filter: blur(18px) saturate(140%); backdrop-filter: blur(18px) saturate(140%); }
-  .titlebar { height: 60px; gap: 6px; padding: 0 12px 0 16px; }
+  @supports (animation-timeline: scroll()) {
+    body::after { animation: glassIn linear both; animation-timeline: scroll(root); animation-range: 0 40px; }
+  }
+  @keyframes glassIn { from { opacity: 0; } }
+  .titlebar { position: sticky; top: 0; z-index: 31; height: 60px; gap: 6px; padding: 0 12px 0 16px; }
+  html { scroll-padding-top: 60px; }
   .brand { gap: 8px; }
   .brand .logo { width: 28px; height: 28px; }
   .brand .word { font-size: 18px; }
@@ -1021,17 +1261,17 @@ kbd { font-family: var(--mono); font-size: 12px; padding: 1px 6px; border-radius
   /* the Locations: a sheet the Location card opens, not a long list at the bottom */
   #c-loc { display: flex; }
   #c-loc .flag { width: 40px; height: 40px; }
-  .locations { position: fixed; z-index: 50; left: 0; right: 0; bottom: 0; height: calc(100% - var(--safe-top, 0px) - 12px);
-    padding: 18px calc(var(--safe-right, 0px) + 8px) calc(var(--safe-bottom, 0px) + 10px) calc(var(--safe-left, 0px) + 8px); border-radius: 26px 26px 0 0; animation: none;
+  .locations { position: fixed; z-index: 50; left: 0; right: 0; bottom: 0; height: calc(100% - 12px);
+    padding: 18px 8px 10px; border-radius: 26px 26px 0 0; animation: none;
     background: linear-gradient(160deg, rgba(34, 27, 50, 0.86), rgba(16, 13, 26, 0.9)); -webkit-backdrop-filter: blur(40px) saturate(160%); backdrop-filter: blur(40px) saturate(160%);
     transform: translateY(calc(100% + 40px)); opacity: 0; visibility: hidden; transition: transform 0.65s var(--out), opacity 0.45s, visibility 0s 0.65s; }
   .locations.on { transform: none; opacity: 1; visibility: visible; transition-delay: 0s; }
   .loc-head { align-items: center; gap: 10px; }
-  #loc-count { margin-inline-start: auto; }
+  .loc-here { margin-inline-start: auto; }
   .loc-head .close { display: inline-flex; }
   .toast { top: 12px; max-width: calc(100% - 24px); }
-  .sheet, .sheet.wide { top: auto; left: 0; right: 0; bottom: 0; width: 100%; height: calc(100% - var(--safe-top, 0px) - 12px);
-    padding: 0 var(--safe-right, 0px) var(--safe-bottom, 0px) var(--safe-left, 0px); border-radius: 26px 26px 0 0; transform: translateY(calc(100% + 40px)); }
+  .sheet, .sheet.wide { top: auto; left: 0; right: 0; bottom: 0; width: 100%; height: calc(100% - 12px);
+    padding: 0; border-radius: 26px 26px 0 0; transform: translateY(calc(100% + 40px)); }
   .sheet.on { transform: none; } /* after .sheet.wide above, or the Logs (wide) would stay below the screen */
   .sheet > header { gap: 12px; padding: 18px 16px 14px; }
   .sheet header p { font-size: 12px; }
@@ -1039,7 +1279,6 @@ kbd { font-family: var(--mono); font-size: 12px; padding: 1px 6px; border-radius
   .scroll { padding: 4px 16px 20px; }
   .logs { padding: 12px 16px 18px; }
   .relay-zone { margin: 14px -6px; padding: 0 14px; }
-  .modal { padding: var(--safe-top, 0px) 0 var(--safe-bottom, 0px); }
   .wizard .box { width: calc(100% - 16px); max-height: calc(100% - 16px); }
   .wizard header { padding: 16px 16px 12px; }
   .wz-stepper { gap: 6px; padding: 12px 16px 0; }
@@ -1047,11 +1286,11 @@ kbd { font-family: var(--mono); font-size: 12px; padding: 1px 6px; border-radius
   .wz-top { grid-template-columns: minmax(0, 1fr); }
   .wz-body { padding: 14px 16px 6px; }
   .wizard .actions { padding: 12px 16px 16px; }
-  .overlay { padding: calc(var(--safe-top, 0px) + 16px) 12px calc(var(--safe-bottom, 0px) + 12px); }
+  .overlay { padding: 16px 12px 12px; }
   .overlay .box { padding: 30px 20px 26px; }
   .overlay h2 { font-size: 23px; }
 }
-/* wide enough (a narrow window, a small tablet, a phone on its side): the cards two by two, the Location's across */
+/* wide enough (a narrow window, not the narrowest): the cards two by two, the Location's across */
 @media (min-width: 560px) and (max-width: 760px) {
   .cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   #c-loc { grid-column: 1 / -1; }
@@ -1061,38 +1300,65 @@ kbd { font-family: var(--mono); font-size: 12px; padding: 1px 6px; border-radius
   :is(.row, .card, .btn, .chip, .icon-btn, .mini, .chip-btn, .via, .orb):hover:not(:active), .orb:hover:not(:active) ~ .fox3d, .card.link:hover .chev { transform: none; }
   .orb:hover { filter: none; }
 }
-.phone .desktop-only { display: none !important; }
-body:not(.android) .android-only { display: none !important; }
-.phone #c-net { display: none; } /* no Network card on a phone */
-.android #c-ip { display: none; } /* nor a Public IP card on Android */
-.ios :is(.relay-zone, .relay-only) { display: none; } /* no relay on an iPhone (controller.js NO_RELAY) */
-.phone #c-split { order: 1; } .phone #c-proxy { order: 2; } .phone #c-ip { order: 3; } /* a phone's order: Location, Split tunneling, Proxy */
-/* Android: no frosted glass, solid panels instead; animations stay */
-.android * { -webkit-backdrop-filter: none !important; backdrop-filter: none !important; }
-.android .overlay { background: radial-gradient(900px 600px at 50% 30%, rgba(255, 122, 26, 0.1), transparent 70%), rgb(7, 6, 12); }
-.android .toast { background: rgba(16, 12, 26, 0.96); }
-body.android::before { background: rgba(7, 6, 12, 0.96); }
-.android .sheet, .android .locations { background: linear-gradient(160deg, rgb(34, 27, 50), rgb(16, 13, 26)); }
-.android .modal .box { background: linear-gradient(160deg, rgb(38, 30, 56), rgb(17, 14, 28)); }
-.android .embers { display: none; } /* off on Android: with them the page drew 16-18 fps instead of 19-28 (emulator, phase changes) */
-/* No filters (blur, drop-shadow) on Android: with the orb's blurred glows a phase change repaints so slowly that the page
-   goes blank for a moment (measured on the emulator: ~25 blank frames per run, none without them). The orb's colors still
-   show the state; its glows would draw as hard shapes unblurred, so they go. */
-.android *, .android *::before, .android *::after { filter: none !important; }
-.android .ring.glow, .android .orb::before { display: none; }
-/* Panels keep their own layer: else, as their open/close transition ends, Chromium drops it and repaints them into the
-   page, and Android shows a frame or two without them (the relay wizard flickered as it opened) */
-.android :is(.modal .box, .sheet, .locations, .overlay, .scrim, .toast) { will-change: transform, opacity; }
-.ios .mode { display: none; } /* no whole-system mode on iOS (app.js) */
-/* iOS 16 and older (.still, app.js): with CSS animations or transitions running, WebKit stops painting the page about a second in, until the app
-   leaves the screen and comes back (taps still act, unseen). The window stands still there. */
-.still *, .still *::before, .still *::after { animation: none !important; transition: none !important; }
 
+/* ── Reduce Motion (Settings; app.js renderMotion, motion.ts): <html data-motion="still"> ───────────────────────────
+   Nothing moves about (each animation at its end at once, nothing slides, zooms, lifts, breathes or pulses), nothing
+   follows the pointer, nothing's blurred, glowing (a filter's pass on the GPU) or drawn in 3D (fox3d.js stops; the
+   power icon's back), no particles or drifting light; the glass, with nothing blurred behind it, solid enough to read.
+   But it isn't stiff: what changes fades (0.2 s, in place: a panel, a dialog, a toast, the status, a hover's colors,
+   the phase's colors a little slower), a switch's knob and a choice's thumb go over (short, no bounce), and what says
+   it's working keeps turning: the comet round the orb while connecting, and the spinners. Before the core first says
+   (the very first start), as the system asks. */
+:root[data-motion="still"] *, :root[data-motion="still"] ::before, :root[data-motion="still"] ::after {
+  animation-duration: 0.001ms !important; animation-iteration-count: 1 !important; animation-delay: 0s !important;
+  transition-property: opacity, background-color, border-color, box-shadow !important;
+  transition-duration: 0.2s !important; transition-timing-function: ease-out !important; transition-delay: 0s !important;
+  scroll-behavior: auto !important; -webkit-backdrop-filter: none !important; backdrop-filter: none !important; filter: none !important; }
+/* what's inherited fades only where it did, not again in each child (Chrome starts each its own, a step behind; a
+   panel's insides would stay visible, and in the way, after it's gone) */
+:root[data-motion="still"] :is(.seg button, .card .ico, .card.link .chev, .mini, :is(span, button:not(.card)).link, .chip-btn, .shield-row .dot, .wz-stepper li, .wz-body .steps.clicks li) {
+  transition-property: color, opacity, background-color, border-color, box-shadow !important; }
+:root[data-motion="still"] :is(.sheet, .locations, .popover, .overlay) { transition-property: opacity, visibility, background-color, border-color, box-shadow !important; }
+:root[data-motion="still"] body { transition: --a1 0.5s ease, --a2 0.5s ease !important; }
+:root[data-motion="still"] .switch::after, :root[data-motion="still"] .seg .thumb { transition-property: transform !important; }
+/* coming and going in place, as a fade: not sliding in from the side, or up and grown */
+:root[data-motion="still"] :is(.sheet, .locations, .popover, .modal .box, .rule.leaving) { transform: none; }
+:root[data-motion="still"] .overlay.on.wait { transition-delay: 1.2s !important; } /* still only once it's taken a while */
+@keyframes still-in { from { opacity: 0; } }
+:root[data-motion="still"] :is(.rise, .swap, .check, .rule.fresh, .logs .ln, .wz-body, .smart .lead > *, .pill.update:not(.busy)) { animation: still-in 0.2s ease-out both !important; }
+/* turning, as ever (but not where it can't be seen: the offline dialog's and Restoring's, there all along) */
+:root[data-motion="still"] .ring { animation: spin 0.95s linear infinite !important; }
+:root[data-motion="still"] .spin, :root[data-motion="still"] :is(.row.connecting .state-dot, .relay-steps li[data-tone="busy"] .mark) { animation: spin 0.8s linear infinite !important; }
+:root[data-motion="still"] #loc-check.checking .i { animation: spin 1s linear infinite !important; }
+:root[data-motion="still"] .fox-spin .orbit { animation: spin 1.6s linear infinite !important; }
+:root[data-motion="still"] :is(.blob, .embers, .noise, .ring.glow, .shock, .fox3d, .zzz), :root[data-motion="still"] .orb::before, :root[data-motion="still"] .spot::after { display: none !important; }
+:root[data-motion="still"] .orb-wrap { transform: none; }
+:root[data-motion="still"] :is(.row, .card, .btn, .chip, .icon-btn, .mini, .chip-btn, .via, .orb, .toast-go):hover, :root[data-motion="still"] :is(.card.link, .post-row):hover .chev, :root[data-motion="still"] .video .play:hover .knob { transform: none; }
+:root[data-motion="still"] .toast { background: rgba(16, 12, 26, 0.96); transform: translate(-50%, 0); }
+:root[data-motion="still"] .overlay { background: radial-gradient(900px 600px at 50% 30%, rgba(255, 122, 26, 0.1), transparent 70%), rgb(7, 6, 12); }
+:root[data-motion="still"] .modal .box { background: linear-gradient(160deg, rgb(38, 30, 56), rgb(17, 14, 28)); }
+:root[data-motion="still"] .sheet { background: linear-gradient(160deg, rgb(34, 27, 50), rgb(16, 13, 26)); }
+:root[data-motion="still"] .scrim { background: rgba(7, 6, 12, 0.7); }
+@media (min-width: 761px) and (max-width: 999px) and (max-height: 999px), (max-width: 760px), (max-height: 600px) and (pointer: coarse) {
+  :root[data-motion="still"] .locations { background: linear-gradient(160deg, rgb(34, 27, 50), rgb(16, 13, 26)); } /* a sheet there */
+  :root[data-motion="still"] body::after { background: rgba(7, 6, 12, 0.96); }
+}
+/* What's closed doesn't move: a dialog, a sheet or a screen that isn't up is still laid out, only clear, and what turns
+   or glows in it for ever was drawn each frame all the same: by the page itself where it's a shadow that glows (each
+   dialog's badge, 18 of them: over half of a processor's core, with nothing to see). Only what goes on for ever: what
+   plays once has played by the time it's opened, as before. With Reduce Motion too, over the spinners it keeps turning. */
+:is(.modal, .overlay, .sheet):not(.on) :is(.lock-orb, .lock-orb .i, .fox-hero, .orbit, .spin, .mark, .skel, .wait) { animation: none !important; }
+:root[data-motion="still"] :is(.modal, .overlay, .sheet):not(.on) :is(.spin, .orbit, .relay-steps li[data-tone="busy"] .mark) { animation: none !important; }
+@media (min-width: 761px) and (max-width: 999px) and (max-height: 999px), (max-width: 760px), (max-height: 600px) and (pointer: coarse) {
+  /* the Locations, a sheet there */
+  .locations:not(.on) :is(.state-dot, .state-dot i, .tip .i, .skel, #loc-check .i), .locations:not(.on) :is(.flag, .state-dot)::before, .locations:not(.on) .state-dot::after { animation: none !important; }
+  :root[data-motion="still"] .locations:not(.on) :is(.row.connecting .state-dot, #loc-check.checking .i) { animation: none !important; }
+}
 @media (prefers-reduced-motion: reduce) {
-  *, ::before, ::after { animation-duration: 0.001ms !important; animation-iteration-count: 1 !important; transition-duration: 0.001ms !important; }
+  :root:not([data-motion]) *, :root:not([data-motion]) ::before, :root:not([data-motion]) ::after { animation-duration: 0.001ms !important; animation-iteration-count: 1 !important; transition-duration: 0.001ms !important; }
 }
 
-/* ── A sign-in from another device: a TV's, a phone's or computer's too (app.js tvPanel), and signing one in from here ─────────────────────── */
+/* ── A sign-in from another device (app.js tvPanel), and signing a TV or phone in from here ─────────────────────── */
 
 .tvpair { width: 100%; display: flex; align-items: center; gap: 30px; text-align: start; }
 /* Data: the month's VPN data by site */
@@ -1120,25 +1386,25 @@ body.android::before { background: rgba(7, 6, 12, 0.96); }
 .tv-how { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 14px; }
 .tv-how .steps { padding: 0; margin: 0; }
 .tv-code { font: 800 40px/1 var(--mono); letter-spacing: 0.14em; color: #fff; padding-inline-start: 38px; text-shadow: 0 0 24px rgba(255, 122, 26, 0.6); }
-.tv-net { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 12px; font-size: 12.5px; line-height: 1.45; color: var(--ink-2); text-align: left;
+.tv-net { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 12px; font-size: 12.5px; line-height: 1.45; color: var(--ink-2); text-align: start;
   background: rgba(255, 255, 255, 0.04); box-shadow: inset 0 0 0 1px var(--line); }
 .tv-net b { color: var(--ink); }
 .tv-net > .i { flex: none; width: 18px; height: 18px; color: var(--fox); }
 .tv-net.warn { color: var(--amber); }
 .tv-nets { display: flex; flex-direction: column; gap: 8px; }
-#tvwait-modal .box, #relaywait-modal .box { width: min(760px, calc(100% - 40px)); }
-/* a relay brought from a computer or phone (app.js relayPanel), and sent from here: in the relay's purple */
-#relaywait-modal .box { background:
-    radial-gradient(120% 80% at 100% 0%, rgba(255, 107, 214, 0.16), transparent 58%),
-    radial-gradient(100% 70% at 0% 100%, rgba(124, 92, 255, 0.24), transparent 62%),
-    linear-gradient(160deg, rgba(43, 17, 88, 0.92), rgba(18, 7, 42, 0.94));
-  box-shadow: inset 0 0 0 1px rgba(201, 150, 255, 0.28), 0 30px 80px -30px rgba(155, 77, 255, 0.8); }
-#relaywait-body { display: flex; flex-direction: column; gap: 14px; } /* its how-to, then the code */
-#relaywait-modal .tv-qr { box-shadow: 0 14px 50px -10px rgba(183, 107, 255, 0.7); }
-#relaywait-modal .tv-code { text-shadow: 0 0 24px rgba(183, 107, 255, 0.8); }
-:is(#relaywait-modal, .relay-send) .tv-net > .i { color: #d9a0ff; }
-#relaywait-modal .tv-net { box-shadow: inset 0 0 0 1px rgba(201, 150, 255, 0.2); background: rgba(183, 107, 255, 0.06); }
-#relaywait-modal .tv-net.warn { color: var(--amber); }
+#tvwait-modal .box { width: min(760px, calc(100% - 40px)); }
+/* Foxhole on your phone (app.js drawPhone): laid out as the sign-in's QR code, with the app's download here under its steps */
+#phone-modal .box { width: min(760px, calc(100% - 40px)); max-height: calc(100dvh - 40px); overflow-y: auto; }
+#phone-body { display: flex; flex-direction: column; align-items: center; gap: 14px; }
+#phone-body > p { margin: 0; }
+#phone-modal .hint { text-align: start; }
+#phone-modal .mono { direction: ltr; unicode-bidi: isolate; } /* an address, a command: as typed, in Persian too */
+.tv-net.ok > .i { color: var(--mint); }
+.tv-net > .spin { flex: none; border-color: rgba(255, 255, 255, 0.14); border-top-color: var(--fox); }
+.phone-hint { display: flex; align-items: flex-start; gap: 8px; }
+.phone-hint > .i { flex: none; width: 15px; height: 15px; margin-top: 2px; color: var(--fox); }
+/* a relay sent from here: in the relay's purple */
+.relay-send .tv-net > .i { color: #d9a0ff; }
 .relay-send .lock-orb { background: linear-gradient(135deg, #e6b3ff, #b76bff 55%, #ff6bd6); box-shadow: 0 18px 44px -12px #b76bff, inset 0 1px 0 rgba(255, 255, 255, 0.45); }
 #tvsend-relay.on { background: linear-gradient(135deg, #b76bff, #ff6bd6); }
 #tvsend-relay-wrap { text-align: start; }
@@ -1155,21 +1421,13 @@ body.android::before { background: rgba(7, 6, 12, 0.96); }
 .tv-code-form input { flex: 1; font-family: var(--mono); text-transform: uppercase; }
 .row-btns { display: flex; flex-wrap: wrap; gap: 10px; }
 .row-btns .btn { flex: 1; }
-body.tv .not-tv { display: none; }
-body:not(.tv) .tv-only { display: none !important; }
-/* a TV's page is 540px high: Mozilla blocked, wide, so its steps and both buttons fit; any box scrolls to what the remote focuses */
-body.tv #blocked-modal .box { width: min(760px, calc(100% - 40px)); }
-body.tv .modal .box { max-height: calc(100% - 24px); overflow-y: auto; }
-/* the remote's focus, plain to see from the sofa */
-body.tv :focus { outline: 3px solid #ffd2a8; outline-offset: 3px; box-shadow: 0 0 0 7px rgba(255, 122, 26, 0.35); }
-body.tv [data-use]:focus { border-radius: 14px; }
 @media (max-width: 640px) {
   .tvpair { flex-direction: column; gap: 18px; }
   .tv-code { padding-inline-start: 0; text-align: center; }
 }
 
 /* ── Share Foxhole (share.ts): its QR code, what it shares, and importing a link ─────────────────────────────────── */
-#give-modal .box, #take-modal .box { width: min(440px, calc(100% - 32px)); max-height: calc(100dvh - 40px - var(--safe-top, 0px) - var(--safe-bottom, 0px)); overflow-y: auto; }
+#give-modal .box, #take-modal .box { width: min(440px, calc(100% - 32px)); max-height: calc(100dvh - 40px); overflow-y: auto; }
 .give-qr { flex: none; align-self: center; width: min(280px, 100%); aspect-ratio: 1; border-radius: 16px; box-shadow: 0 14px 50px -10px rgba(255, 122, 26, 0.45); }
 .give-what { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 6px; text-align: start; }
 .give-what:empty { display: none; }
@@ -1184,7 +1442,7 @@ body.tv [data-use]:focus { border-radius: 14px; }
   background: rgba(0, 0, 0, 0.25); box-shadow: inset 0 0 0 1px var(--line-2); word-break: break-all; }
 #take-link:focus { outline: none; box-shadow: inset 0 0 0 1.5px var(--fox); }
 
-html[lang="ru"] { --font: Golos, "Golos Latin", var(--system-font); }
+html[lang="ru"] { --font: Vazirmatn, Golos, "Golos Latin", var(--system-font); } /* Vazirmatn: "فارسی" in Settings → Language */
 
 /* ── Persian: right to left (app.js sets dir="rtl") ───────────────────────────────────────── */
 
@@ -1196,13 +1454,18 @@ html[lang="ru"] { --font: Golos, "Golos Latin", var(--system-font); }
 [dir="rtl"] :is(.mono, code, kbd, b, .check .site) { unicode-bidi: isolate; }
 [dir="rtl"] :is(.mono, code, kbd, .check .site) { direction: ltr; }
 [dir="rtl"] :is(pre, .logs, .notes, .snippet, .wizard .code) { direction: ltr; text-align: left; }
-[dir="rtl"] :is(.rule .m:not(.app), .site-row .m, #c-proxy .v) { direction: ltr; text-align: right; }
+[dir="rtl"] #c-proxy .v { direction: ltr; text-align: right; }
+/* the rules (Split tunneling's sites and apps, Shield's sites) and the Data sheet's sites, laid out as in English: most
+   of their names are Latin */
+[dir="rtl"] :is(.rule, .site-row) { direction: ltr; --x: 1; --end: 90deg; }
+[dir="rtl"] .rule .hits { direction: rtl; } /* "12 مورد": its number first, read right to left */
+[dir="rtl"] .rule .tag { unicode-bidi: isolate; } /* "برنامه" left of the app's name, a Persian name too */
 /* what's typed is Latin (a port, a key, a link, a code), the search's may be Persian; a placeholder is in Persian */
 [dir="rtl"] :is(input:not([dir]), textarea) { direction: ltr; }
 [dir="rtl"] input:placeholder-shown { direction: rtl; }
 [dir="rtl"] .search input { padding-left: 14px; padding-right: 40px; }
-[dir="rtl"] svg:has(> use[href="#i-chevron"]) { scale: -1 1; }
-/* the sheets come in from the left; on a phone (below), up from the bottom as before */
+[dir="rtl"] svg:has(> use:is([href="#i-chevron"], [href="#i-news"])) { scale: -1 1; } /* the megaphone speaks the way the words run */
+/* the sheets come in from the left; in a narrow window (below), up from the bottom as before */
 [dir="rtl"] .sheet { right: auto; left: 14px; transform: translateX(calc(-100% - 40px)) scale(0.98);
   box-shadow: 30px 0 90px -30px rgba(0, 0, 0, 0.9), inset 0 1px 0 rgba(255, 255, 255, 0.07), inset 0 0 0 1px rgba(255, 255, 255, 0.06); }
 [dir="rtl"] .sheet.on { transform: none; }

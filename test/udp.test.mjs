@@ -13,6 +13,7 @@ import { mkdtempSync, readFileSync } from "node:fs";
 import { varint, readVarint, capsule, takeCapsules, parseUdpRequest, udpReply } from "../dist/udp.js";
 import { startProxy } from "../dist/proxy.js";
 import { useSplit } from "../dist/split.js";
+import { shouldRotate } from "../dist/guardian.js";
 process.env.HOME = process.env.USERPROFILE = mkdtempSync(path.join(os.tmpdir(), "foxhole-home-")); // the data counts (traffic.json) go here, not in ~/.config
 
 setTimeout(() => {
@@ -63,6 +64,10 @@ server.on("stream", (stream, h) => {
   const m = /^\/\.well-known\/masque\/udp\/([^/]+)\/(\d+)\/$/.exec(h[":path"] ?? "");
   if (h[":method"] !== "CONNECT" || h[":protocol"] !== "connect-udp" || !m) return stream.respond({ ":status": 400 }, { endStream: true });
   opened.push({ host: decodeURIComponent(m[1]), port: Number(m[2]), auth: h["proxy-authorization"] });
+  if (h["proxy-authorization"] === "Bearer old") {
+    stream.respond({ ":status": 401, "x-fastly-proxy-auth-failed": "expired_token" });
+    return stream.end("token expired\n");
+  }
   if (m[2] === "53") {
     stream.respond({ ":status": 502, "proxy-status": "Fastly; error=destination_ip_prohibited" });
     return stream.end("Destination IP Prohibited");
@@ -145,6 +150,39 @@ send("1.2.3.4", 3478, "after");
 await wait(300);
 assert.equal(replies.length, 3, "nothing is relayed once the association's connection closed");
 
+// A pass the VPN's server refuses: the flow that finds it out goes through on a new one, its datagrams kept meanwhile
+let pass = { token: "old", notBefore: 0, expires: 2 ** 31 };
+const renewing = await startProxy(
+  {
+    ...conn,
+    async currentPass() {
+      if (shouldRotate(pass)) pass = { token: "new1", notBefore: 0, expires: 2 ** 31 };
+      return pass;
+    },
+  },
+  "127.0.0.1",
+  0,
+);
+const c3 = net.connect(renewing.port, "127.0.0.1");
+c3.on("error", () => {});
+await new Promise((r) => c3.once("connect", r));
+c3.write(Buffer.from([5, 1, 0]));
+await read(c3);
+c3.write(Buffer.from([5, 3, 0, 1, 0, 0, 0, 0, 0, 0]));
+const relay3 = (await read(c3)).readUInt16BE(8);
+const app3 = dgram.createSocket("udp4");
+await new Promise((r) => app3.bind(0, "127.0.0.1", r));
+const replies3 = [];
+app3.on("message", (m) => replies3.push(parseUdpRequest(m).data.toString()));
+app3.send(udpReply("1.2.3.4", 3479, Buffer.from("first")), relay3, "127.0.0.1");
+app3.send(udpReply("1.2.3.4", 3479, Buffer.from("second")), relay3, "127.0.0.1");
+assert.ok(await until(() => replies3.length >= 2), "the flow whose pass was refused goes through on a new one");
+assert.deepEqual(replies3, ["echo:first", "echo:second"], "its datagrams kept meanwhile, in order");
+assert.deepEqual(opened.filter((o) => o.port === 3479).map((o) => o.auth), ["Bearer old", "Bearer new1"], "refused on the old pass, then on the new one");
+c3.destroy();
+app3.close();
+await renewing.close();
+
 // The relay carries only the web: there, UDP ASSOCIATE is refused (the app falls back, as before UDP was carried)
 const relayProxy = await startProxy({ ...conn, relay: { deploymentId: "x", authKey: "y" } }, "127.0.0.1", 0);
 const c2 = net.connect(relayProxy.port, "127.0.0.1");
@@ -161,5 +199,5 @@ echo.close();
 await proxy.close();
 await relayProxy.close();
 server.close();
-console.log("ok - UDP through the VPN: SOCKS5 UDP ASSOCIATE to connect-udp, QUIC and refused ports dropped, direct rules, relay mode refused");
+console.log("ok - UDP through the VPN: SOCKS5 UDP ASSOCIATE to connect-udp, QUIC and refused ports dropped, direct rules, a refused pass renewed, relay mode refused");
 process.exit(0);

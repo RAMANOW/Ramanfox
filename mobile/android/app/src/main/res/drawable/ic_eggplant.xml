@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Made by mobile/scripts/vectors.mjs from gui/renderer/index.html: change it there, then run the script again. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp"
+    android:viewportWidth="24" android:viewportHeight="24">
+  <path android:pathData="M14.45 7.86C13.88 9.01 12.86 10.15 11.03 10.89 8.75 11.69 6.47 12.03 5.04 13 3.73 13.85 3.5 15.57 3.61 17.56 3.84 19.56 5.9 20.41 8.18 20.41 11.6 20.3 15.02 17.85 17.02 14.71 18.16 12.83 18.9 11 19.24 9.58" android:strokeColor="#FFFFFFFF" android:strokeWidth="1.8" android:strokeLineCap="round" android:strokeLineJoin="round" />
+  <path android:pathData="M13.77 7.46C14 5.98 15.31 5.18 16.85 5.13 18.56 5.13 20.04 6.27 20.39 8.15 20.5 8.72 20.44 9.29 20.27 9.75L19.47 8.49C18.73 7.86 17.88 8.04 17.13 8.72L16.62 7.58C16.28 6.89 15.59 6.84 14.91 7.07Z" android:strokeColor="#FFFFFFFF" android:strokeWidth="1.8" android:strokeLineCap="round" android:strokeLineJoin="round" />
+  <path android:pathData="M18.56 5.3C18.67 4.61 18.9 4.04 19.36 3.76 19.59 3.59 19.93 3.59 20.16 3.64" android:strokeColor="#FFFFFFFF" android:strokeWidth="1.8" android:strokeLineCap="round" android:strokeLineJoin="round" />
+  <path android:pathData="M6.3 16.1C6.3 15.5 6.7 15 7.3 14.8" android:strokeColor="#FFFFFFFF" android:strokeWidth="1.8" android:strokeLineCap="round" android:strokeLineJoin="round" />
+</vector>

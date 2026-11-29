@@ -2,13 +2,12 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover"> <!-- the phone apps (desktop windows ignore it); iOS zooms into a focused field otherwise -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'">
-<title>Raman Fox</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; frame-src https://www.youtube-nocookie.com https://www.aparat.com">
+<title>Foxhole</title>
 <link rel="stylesheet" href="style.css">
 <script src="fa.js" defer></script>
 <script src="ru.js" defer></script>
-<script src="ckb.js" defer></script>
 <script src="app.js" defer></script>
 <script src="fox3d.js" defer></script>
 </head>
@@ -26,6 +25,9 @@
     <linearGradient id="g-ring" x1="0" y1="0" x2="1" y2="1">
       <stop offset="0" stop-color="#2ef2b0"/><stop offset="1" stop-color="#45b6ff"/>
     </linearGradient>
+    <linearGradient id="g-tg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2aabee"/><stop offset="1" stop-color="#229ed9"/>
+    </linearGradient>
   </defs>
   <symbol id="fox" viewBox="0 0 64 64">
     <path fill="url(#g-fox)" d="M32 57 12.5 39 8 21 10.5 5 24.5 16.5 32 15 39.5 16.5 53.5 5 56 21 51.5 39Z"/>
@@ -42,6 +44,8 @@
   <symbol id="i-plug" viewBox="0 0 24 24"><path d="M9 3v4M15 3v4"/><path d="M6 7h12v3.5a6 6 0 0 1-12 0z"/><path d="M12 16.5V21"/></symbol>
   <symbol id="i-chart" viewBox="0 0 24 24"><path d="M4 20V10"/><path d="M10 20V4"/><path d="M16 20v-7"/><path d="M22 20H2"/></symbol>
   <symbol id="i-telegram" viewBox="0 0 24 24"><path d="M22 2 11 13"/><path d="M22 2 15 22l-4-9-9-4z"/></symbol>
+  <!-- Telegram's logo, in its own colors (its blue circle, the white plane), whatever the icon's color: the channel's card -->
+  <symbol id="i-telegram-logo" viewBox="0 0 24 24"><circle cx="12" cy="12" r="12" fill="url(#g-tg)" stroke="none"/><path fill="#fff" stroke="none" d="M16.906 7.224c.1-.002.321.023.465.14a.506.506 0 0 1 .171.325c.016.093.036.306.02.472-.18 1.898-.962 6.502-1.36 8.627-.168.9-.499 1.201-.82 1.23-.696.065-1.225-.46-1.9-.902-1.056-.693-1.653-1.124-2.678-1.8-1.185-.78-.417-1.21.258-1.91.177-.184 3.247-2.977 3.307-3.23.007-.032.014-.15-.056-.212s-.174-.041-.249-.024c-.106.024-1.793 1.14-5.061 3.345-.48.33-.913.49-1.302.48-.428-.008-1.252-.241-1.865-.44-.752-.245-1.349-.374-1.297-.789.027-.216.325-.437.893-.663 3.498-1.524 5.83-2.529 6.998-3.014 3.332-1.386 4.025-1.627 4.476-1.635z"/></symbol>
   <symbol id="i-split" viewBox="0 0 24 24"><path d="M3 6h4.5l9 12H21"/><path d="M3 18h4.5l2.6-3.4"/><path d="M13.9 9.4 16.5 6H21"/><path d="M18 3l3 3-3 3"/><path d="M18 15l3 3-3 3"/></symbol>
   <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2.2"/><circle cx="9" cy="17" r="2.2"/></symbol>
   <symbol id="i-terminal" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3.5"/><path d="m7.5 9.5 3 2.5-3 2.5M13 15h4"/></symbol>
@@ -52,7 +56,6 @@
   <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
   <symbol id="i-apps" viewBox="0 0 24 24"><rect x="4" y="4" width="6.5" height="6.5" rx="1.8"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.8"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.8"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.8"/></symbol>
   <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.8"/><path d="m20 20-4.2-4.2"/></symbol>
-  <symbol id="i-calc" viewBox="0 0 24 24"><rect x="5" y="2.5" width="14" height="19" rx="2.8"/><path d="M8.5 6.5h7"/><path d="M8.5 11h.01M12 11h.01M15.5 11h.01M8.5 14.5h.01M12 14.5h.01M15.5 14.5h.01M8.5 18h.01M12 18h.01M15.5 18h.01"/></symbol>
   <symbol id="i-lock" viewBox="0 0 24 24"><rect x="4.5" y="10.5" width="15" height="10" rx="2.8"/><path d="M8 10.5V7.8a4 4 0 0 1 8 0v2.7"/><path d="M12 14.5v2"/></symbol>
   <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 11a8 8 0 0 0-14.7-4.4L4 8"/><path d="M4 3.5V8h4.5"/><path d="M4 13a8 8 0 0 0 14.7 4.4L20 16"/><path d="M20 20.5V16h-4.5"/></symbol>
   <symbol id="i-external" viewBox="0 0 24 24"><path d="M14 4h6v6M20 4l-8.5 8.5"/><path d="M18 14v3.5a2.5 2.5 0 0 1-2.5 2.5h-9A2.5 2.5 0 0 1 4 17.5v-9A2.5 2.5 0 0 1 6.5 6H10"/></symbol>
@@ -60,11 +63,22 @@
   <symbol id="i-relay" viewBox="0 0 24 24"><circle cx="12" cy="12" r="2.2"/><path d="M8.2 8.2a5.4 5.4 0 0 0 0 7.6M15.8 8.2a5.4 5.4 0 0 1 0 7.6"/><path d="M5.2 5.2a9.6 9.6 0 0 0 0 13.6M18.8 5.2a9.6 9.6 0 0 1 0 13.6"/></symbol>
   <symbol id="i-monitor" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12.5" rx="2.5"/><path d="M8.5 20.5h7M12 16.5v4"/></symbol>
   <symbol id="i-phone" viewBox="0 0 24 24"><rect x="7" y="2.5" width="10" height="19" rx="2.8"/><path d="M11 18.5h2"/></symbol>
+  <symbol id="i-bolt" viewBox="0 0 24 24"><path d="M13.2 2.8 5.6 13.1h5.8l-.9 8.1 7.9-10.6h-5.9z"/></symbol>
   <symbol id="i-spark" viewBox="0 0 24 24"><path d="M12 3.5 13.7 9 19 10.5 13.7 12.3 12 17.5 10.3 12.3 5 10.5 10.3 9z"/><path d="M18.5 16.5 19 18l1.5.5-1.5.5-.5 1.5-.5-1.5-1.5-.5 1.5-.5z"/></symbol>
+  <!-- Foxhole's news: a megaphone; a video's play -->
+  <symbol id="i-news" viewBox="0 0 24 24"><path d="M3.5 10.4 17 5.5v13L3.5 13.6z"/><path d="M7.4 15v1.7a2.4 2.4 0 0 0 4.8.1"/><path d="M20.5 9.8v4.4"/></symbol>
+  <symbol id="i-watch" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M8 5.9v12.2a.9.9 0 0 0 1.4.8l9.9-6.1a.9.9 0 0 0 0-1.6L9.4 5.1a.9.9 0 0 0-1.4.8z"/></symbol>
   <symbol id="i-up" viewBox="0 0 24 24"><path d="M12 19V5.5M6 11.5l6-6 6 6"/></symbol>
   <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m9.5 6 6 6-6 6"/></symbol>
   <symbol id="i-eye-off" viewBox="0 0 24 24"><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><path d="M4 4l16 16"/></symbol>
   <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="2.8"/></symbol>
+  <!-- Shield's lists (and eye, share, lock above) -->
+  <symbol id="i-bug" viewBox="0 0 24 24"><rect x="7.5" y="8" width="9" height="12.5" rx="4.5"/><path d="M9.5 8V6.8a2.5 2.5 0 0 1 5 0V8"/><path d="M12 12.5v8"/><path d="M7.5 13H4M20 13h-3.5M7.9 17.3 5 19.5M16.1 17.3l2.9 2.2M8 9.8 5.2 7.6M16 9.8l2.8-2.2"/></symbol>
+  <symbol id="i-eggplant" viewBox="0 0 24 24"><path d="M14.45 7.86C13.88 9.01 12.86 10.15 11.03 10.89 8.75 11.69 6.47 12.03 5.04 13 3.73 13.85 3.5 15.57 3.61 17.56 3.84 19.56 5.9 20.41 8.18 20.41 11.6 20.3 15.02 17.85 17.02 14.71 18.16 12.83 18.9 11 19.24 9.58"/><path d="M13.77 7.46C14 5.98 15.31 5.18 16.85 5.13 18.56 5.13 20.04 6.27 20.39 8.15 20.5 8.72 20.44 9.29 20.27 9.75L19.47 8.49C18.73 7.86 17.88 8.04 17.13 8.72L16.62 7.58C16.28 6.89 15.59 6.84 14.91 7.07Z"/><path d="M18.56 5.3C18.67 4.61 18.9 4.04 19.36 3.76 19.59 3.59 19.93 3.59 20.16 3.64"/><path d="M6.3 16.1C6.3 15.5 6.7 15 7.3 14.8"/></symbol>
+  <symbol id="i-dice" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="3.5"/><path d="M8.5 8.5h.01M15.5 8.5h.01M12 12h.01M8.5 15.5h.01M15.5 15.5h.01"/></symbol>
+  <symbol id="i-hook" viewBox="0 0 24 24"><circle cx="15" cy="4.2" r="1.7"/><path d="M15 5.9v7.6a4.5 4.5 0 0 1-9 0v-3l2.6 2.6"/></symbol>
+  <symbol id="i-coin" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M14.6 9.4c-.4-.9-1.4-1.5-2.6-1.5-1.5 0-2.6.8-2.6 1.9 0 2.6 5.3 1.5 5.3 4.3 0 1.1-1.1 2-2.7 2-1.3 0-2.3-.6-2.7-1.6M12 6.4v1.5M12 16.1v1.5"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><rect x="2.5" y="5" width="19" height="14" rx="4"/><path d="m10 9.3 4.8 2.7-4.8 2.7z"/></symbol>
   <symbol id="i-logout" viewBox="0 0 24 24"><path d="M14 4h3.5A2.5 2.5 0 0 1 20 6.5v11a2.5 2.5 0 0 1-2.5 2.5H14"/><path d="m9.5 8-4 4 4 4M5.5 12H15"/></symbol>
   <symbol id="i-share" viewBox="0 0 24 24"><circle cx="17.5" cy="5.5" r="2.8"/><circle cx="6.5" cy="12" r="2.8"/><circle cx="17.5" cy="18.5" r="2.8"/><path d="m9 10.6 6-3.6M9 13.4l6 3.6"/></symbol>
   <symbol id="i-tv" viewBox="0 0 24 24"><rect x="2.5" y="5" width="19" height="12.5" rx="2.5"/><path d="M8 21h8M9 2.5l3 2.5 3-2.5"/></symbol>
@@ -82,8 +96,9 @@
 
 <header class="titlebar">
   <div class="brand">
-    <svg class="logo"><use href="#fox"/></svg>
-    <span class="word">Foxhole</span>
+    <!-- the logo and the wordmark, one button: where the version's hidden (a narrow window: style.css), a click on
+         either says it (app.js renderVerTip) -->
+    <button class="brand-btn" type="button" id="brand-btn" aria-label="Version" aria-controls="ver-tip" aria-expanded="false" disabled><svg class="logo"><use href="#fox"/></svg><span class="word">Foxhole</span></button>
     <span class="ver" id="ver"></span>
   </div>
   <div class="grow"></div>
@@ -101,10 +116,22 @@
   <button class="icon-btn" id="open-logs" title="Logs"><svg class="i"><use href="#i-terminal"/></svg></button>
   <button class="icon-btn" id="open-settings" title="Settings"><svg class="i"><use href="#i-sliders"/></svg></button>
 </header>
+<!-- The Update button's popover (app.js renderUpdateTip): its arrow on the button's middle, as Radix's Popover.Arrow -->
+<div class="popover" id="update-tip" role="dialog" aria-labelledby="update-tip-title" inert>
+  <svg class="popover-arrow" viewBox="0 0 20 9" aria-hidden="true"><path class="fill" d="M0 8.5Q2 8.5 3.17 7.41L7.81 3.05Q10 1 12.19 3.05L16.83 7.41Q18 8.5 20 8.5L20 10.5L0 10.5Z"/><path class="edge" d="M0 8.5Q2 8.5 3.17 7.41L7.81 3.05Q10 1 12.19 3.05L16.83 7.41Q18 8.5 20 8.5"/></svg>
+  <button class="popover-go" type="button" id="update-tip-go"><span class="ico"><svg class="i"><use href="#i-up"/></svg></span><span class="words"><b id="update-tip-title"></b><span id="update-tip-action"></span></span></button>
+  <button class="mini" type="button" id="update-tip-close" title="Close" aria-label="Close"><svg class="i"><use href="#i-close"/></svg></button>
+</div>
+
+<!-- The brand's popover: the version, where the bar hides it (app.js renderVerTip) -->
+<div class="popover" id="ver-tip" role="dialog" aria-labelledby="ver-tip-title" inert>
+  <svg class="popover-arrow" viewBox="0 0 20 9" aria-hidden="true"><path class="fill" d="M0 8.5Q2 8.5 3.17 7.41L7.81 3.05Q10 1 12.19 3.05L16.83 7.41Q18 8.5 20 8.5L20 10.5L0 10.5Z"/><path class="edge" d="M0 8.5Q2 8.5 3.17 7.41L7.81 3.05Q10 1 12.19 3.05L16.83 7.41Q18 8.5 20 8.5"/></svg>
+  <span class="words"><b id="ver-tip-title">Foxhole</b><span id="ver-tip-ver"></span></span>
+</div>
 
 <main class="stage">
   <section class="hero glass spot rise" style="--d:1">
-    <div class="toast" id="toast" role="status"><i class="dot"></i><span id="toast-text"></span></div>
+    <div class="toast" id="toast" role="status"><i class="dot"></i><span id="toast-text"></span><button class="toast-go" type="button" id="toast-go" hidden></button></div>
 
     <div class="orb-wrap" id="orb-wrap">
       <div class="halo"></div>
@@ -132,19 +159,26 @@
     </div>
 
     <div class="cards">
-      <!-- a phone's: the Locations as a sheet, in place of a long list to scroll down to (style.css) -->
-      <button class="card link" id="c-loc"><span id="loc-flag"></span><div class="body"><div class="k">Location</div><div class="v"></div><div class="s">Tap to change</div></div><svg class="i chev"><use href="#i-chevron"/></svg></button>
+      <!-- a narrow window's: the Locations as a sheet, in place of a long list to scroll down to (style.css) -->
+      <button class="card link" id="c-loc"><span id="loc-flag"></span><div class="body"><div class="k">Location</div><div class="v"></div><div class="s">Tap to change</div></div><svg class="i chev"><use href="#i-chevron"/></svg><span class="tier new" data-badge="locations" hidden></span></button>
       <div class="card" id="c-net"><span class="ico"><svg class="i"><use href="#i-wifi"/></svg></span><div class="body"><div class="k">Network</div><div class="v"></div><div class="s"></div></div></div>
-      <div class="card" id="c-ip"><span class="ico"><svg class="i"><use href="#i-globe"/></svg></span><div class="body"><div class="k">Public IP</div><div class="v"></div><div class="s"></div></div></div>
       <div class="card" id="c-proxy"><span class="ico"><svg class="i"><use href="#i-plug"/></svg></span><div class="body"><div class="k">Proxy</div><div class="v"></div><div class="s"></div></div><button class="mini" id="tg-proxy" title="Use in Telegram: it asks to use this proxy" hidden><svg class="i"><use href="#i-telegram"/></svg></button><button class="mini copy" id="copy-proxy" title="Copy the address" hidden><svg class="i"><use href="#i-copy"/></svg></button></div>
-      <button class="card link" id="c-split"><span class="ico"><svg class="i"><use href="#i-split"/></svg></span><div class="body"><div class="k">Split tunneling</div><div class="v"></div><div class="s" id="split-card-s">Choose sites and apps that skip the VPN</div></div><svg class="i chev"><use href="#i-chevron"/></svg></button>
+      <button class="card link" id="c-split"><span class="ico"><svg class="i"><use href="#i-split"/></svg></span><div class="body"><div class="k">Split tunneling</div><div class="v"></div><div class="s" id="split-card-s">Choose sites and apps that skip the VPN</div></div><svg class="i chev"><use href="#i-chevron"/></svg><span class="tier new" data-badge="split" hidden></span></button>
+      <button class="card link" id="c-shield"><span class="ico"><svg class="i"><use href="#i-shield"/></svg></span><div class="body"><div class="k">Shield</div><div class="v"></div><div class="s"></div></div><svg class="i chev"><use href="#i-chevron"/></svg><span class="tier new" data-badge="shield" hidden></span></button>
+      <!-- Foxhole on your phone, offered once (app.js renderPhone): from the second day Foxhole's connected, till it's opened or closed.
+           Here in a window narrower than 1000 px, whose column scrolls; a wider one's is in the Locations, as there's no room here -->
+      <div class="card promo" id="c-phone" hidden><span class="ico"><svg class="i"><use href="#i-phone"/></svg></span><div class="body"><div class="k">For your phone</div><div class="v">Foxhole on Android too</div><div class="s">On mobile data and away from home, with this computer off</div></div><button class="btn primary" type="button" id="c-phone-get">Get it</button><button class="mini" type="button" id="c-phone-close" title="Don't show this again" aria-label="Don't show this again"><svg class="i"><use href="#i-close"/></svg></button></div>
     </div>
   </section>
 
   <aside class="locations glass spot rise" id="sheet-locations" style="--d:2">
-    <div class="loc-head"><h2>Locations</h2><span id="loc-count"></span><button class="icon-btn close" data-close title="Close"><svg class="i"><use href="#i-close"/></svg></button></div>
+    <div class="loc-head"><h2>Locations<span class="tier new" data-badge="locations" hidden></span></h2><span class="loc-here"><span id="loc-count"></span><button class="mini" type="button" id="loc-check" title="Check which locations work on this network" aria-label="Check which locations work on this network" hidden><svg class="i"><use href="#i-refresh"/></svg></button></span><button class="icon-btn close" data-close title="Close"><svg class="i"><use href="#i-close"/></svg></button></div>
     <label class="search"><svg class="i"><use href="#i-search"/></svg><input id="search" dir="auto" placeholder="Search countries" spellcheck="false" autocomplete="off"></label>
+    <!-- how they're listed (controller.js setSort): Firefox's way, by name, or the quickest here first -->
+    <div class="seg small three" id="loc-sort" role="radiogroup" aria-label="Sort locations" data-v="2"><span class="thumb"></span><button type="button" role="radio" data-sort="free" title="Free locations first, then paid, each by name">Free first</button><button type="button" role="radio" data-sort="name" title="All locations by name">A–Z</button><button type="button" role="radio" data-sort="speed" title="Those that work on this network first, the quickest first">Fastest</button></div>
     <div class="list" id="list"></div>
+    <!-- a wide window's Foxhole on your phone (the cards' has no room there): in place of the tip, while it's offered -->
+    <div class="card promo" id="l-phone" hidden><span class="ico"><svg class="i"><use href="#i-phone"/></svg></span><div class="body"><div class="k">For your phone</div><div class="v">Foxhole on Android too</div><div class="s">On mobile data and away from home, with this computer off</div></div><button class="btn primary" type="button" id="l-phone-get">Get it</button><button class="mini" type="button" id="l-phone-close" title="Don't show this again" aria-label="Don't show this again"><svg class="i"><use href="#i-close"/></svg></button></div>
     <div class="tip">
       <svg class="i"><use href="#i-spark"/></svg>
       <p data-t>Claude, ChatGPT, Gemini, Netflix, YouTube Music, Spotify and banks often block shared VPN IPs: pick a <b>paid</b> location for them. Foxhole made the paid servers <em>free</em> for you.</p>
@@ -162,12 +196,13 @@
         <div><div class="label">Everything else</div><div class="hint" id="split-default-hint"></div></div>
         <div class="seg small" id="split-default" data-v="0"><span class="thumb"></span><button data-via="vpn">VPN</button><button data-via="direct">Direct</button></div>
       </div>
+      <!-- a country's sites direct (smart.ts): none, Iran's or Russia's; save data with Iran's (with Russia's, greyed: why not) -->
       <div class="smart" id="split-smart">
         <div class="row-line">
-          <span class="flag code">IR</span>
-          <div><b>Iranian sites direct</b><span id="smart-hint"></span></div>
-          <button class="switch" id="smart" role="switch" aria-checked="false" aria-label="Iranian sites direct"></button>
+          <span class="lead" id="smart-lead"></span>
+          <div><b>Your country's sites direct</b><span id="smart-hint"></span></div>
         </div>
+        <div class="seg small three" id="smart" role="radiogroup" aria-label="Your country's sites direct" data-v="0"><span class="thumb"></span><button type="button" role="radio" data-smart="">Off</button><button type="button" role="radio" data-smart="ir">Iran</button><button type="button" role="radio" data-smart="ru">Russia</button></div>
         <div class="row-line" id="probe-row">
           <span class="dot"><svg class="i"><use href="#i-spark"/></svg></span>
           <div><b>Save data</b><span id="probe-hint"></span></div>
@@ -187,7 +222,6 @@
       <div class="note" id="split-note"></div>
       <div class="chips" id="split-recent"></div>
       <div class="chips" id="split-apps"></div>
-      <div class="hint" id="split-apps-hint"></div>
     </form>
     <div class="group">
       <div class="label"><span id="split-list-label">Sites and apps</span> <span class="count" id="split-count"></span></div>
@@ -197,20 +231,59 @@
   </div>
 </section>
 
+<!-- Shield (blocker.ts): block lists, laid out as Windscribe's R.O.B.E.R.T., YouTube's ads, and the user's own rules -->
+<section class="sheet glass" id="sheet-shield" aria-label="Shield">
+  <header><span class="badge"><svg class="i"><use href="#i-shield"/></svg></span><div><h2>Shield</h2><p>Blocks ads, trackers, malware and more before they load.</p></div><button class="icon-btn close" data-close><svg class="i"><use href="#i-close"/></svg></button></header>
+  <div class="scroll">
+    <div class="group">
+      <div class="shield-info"><svg class="i"><use href="#i-shield"/></svg><p id="shield-info"></p></div>
+      <div class="shield-lists" id="shield-youtube"></div>
+      <div class="shield-lists" id="shield-lists"></div>
+    </div>
+    <details class="group" id="shield-custom">
+      <summary class="label"><svg class="i"><use href="#i-sliders"/></svg><span>Manage custom rules</span> <span class="count" id="shield-count"></span><svg class="i chev"><use href="#i-chevron"/></svg></summary>
+      <form id="shield-add">
+        <div class="input-row">
+          <input id="shield-input" placeholder="ads.example.com" spellcheck="false" autocomplete="off" dir="ltr">
+          <button class="btn" type="submit" data-allow title="Let it through, whatever list has it">Allow</button>
+          <button class="btn primary" type="submit"><svg class="i"><use href="#i-plus"/></svg>Block</button>
+        </div>
+        <div class="note" id="shield-note"></div>
+      </form>
+      <div class="rules" id="shield-rules"></div>
+      <p class="fine">A rule covers the site's subdomains, and the most specific one wins: block a site no list has, or allow one a list blocks. Changes apply to new connections.</p>
+    </details>
+  </div>
+</section>
+
 <section class="sheet glass" id="sheet-settings" aria-label="Settings">
   <header><span class="badge"><svg class="i"><use href="#i-sliders"/></svg></span><div><h2>Settings</h2><p>The proxy, sharing it, and your account.</p></div><button class="icon-btn close" data-close><svg class="i"><use href="#i-close"/></svg></button></header>
   <div class="scroll">
-    <div class="group" id="lang-group" hidden>
+    <div class="group" id="lang-group">
       <div class="label"><svg class="i"><use href="#i-globe"/></svg>Language</div>
-      <div class="seg small four" id="lang" data-v="0"><span class="thumb"></span><button type="button" data-lang="fa" lang="fa">فارسی</button><button type="button" data-lang="ckb" lang="ckb">کوردی</button><button type="button" data-lang="en" lang="en">English</button><button type="button" data-lang="ru" lang="ru">Русский</button></div>
+      <div class="seg small three" id="lang" data-v="0"><span class="thumb"></span><button type="button" data-lang="en" lang="en">English</button><button type="button" data-lang="fa" lang="fa">فارسی</button><button type="button" data-lang="ru" lang="ru">Русский</button></div>
     </div>
-    <div class="group desktop-only" id="autostart-group" hidden>
+    <!-- Reduce Motion (app.js renderMotion, motion.ts): no 3D fox, blur or particles, only quick fades and spinners; on by itself on weak graphics, or as the system asks -->
+    <div class="group" id="motion-group">
+      <div class="row-line">
+        <div><div class="label"><svg class="i"><use href="#i-spark"/></svg>Reduce Motion</div><div class="hint" id="reduce-motion-hint"></div></div>
+        <button class="switch" id="reduce-motion" role="switch" aria-checked="false" aria-label="Reduce Motion"></button>
+      </div>
+    </div>
+    <div class="group" id="autostart-group" hidden>
       <div class="row-line">
         <div><div class="label"><svg class="i"><use href="#i-power"/></svg>Start when you log in</div><div class="hint" id="autostart-hint"></div></div>
         <button class="switch" id="autostart" role="switch" aria-checked="false" aria-label="Start when you log in"></button>
       </div>
     </div>
-    <div class="group not-tv" id="net-group" hidden>
+    <!-- Foxhole on your phone (app.js phoneOpen, controller.js phoneOpen): the Android app from this computer, over the Wi-Fi -->
+    <div class="group" id="phone-group" hidden>
+      <div class="row-line">
+        <div><div class="label"><svg class="i"><use href="#i-phone"/></svg>Foxhole on your phone<span class="tier new" id="phone-new">New</span></div><div class="hint" id="phone-hint"></div></div>
+        <button class="btn" type="button" id="phone-open">Get it</button>
+      </div>
+    </div>
+    <div class="group" id="net-group" hidden>
       <div class="label"><svg class="i"><use href="#i-wifi"/></svg>On this network</div>
       <div class="hint" id="net-hint"></div>
       <div class="seg small three" id="net-rule" data-v="0"><span class="thumb"></span><button type="button" data-net-rule="">Nothing</button><button type="button" data-net-rule="connect">Connect</button><button type="button" data-net-rule="pause">Pause</button></div>
@@ -242,7 +315,7 @@
       <div class="hint">Asked from other devices when sharing is on; apps on this computer don't need it. Empty means no login.</div>
     </form>
     <!-- Share Foxhole: hidden for now (app.js SHARE_FOXHOLE shows it again) -->
-    <div class="group not-tv" id="give-group" hidden>
+    <div class="group" id="give-group" hidden>
       <div class="label"><svg class="i"><use href="#i-share"/></svg>Share Foxhole</div>
       <div class="hint" id="give-hint"></div>
       <div class="row-btns">
@@ -250,15 +323,6 @@
         <button class="btn" type="button" id="take-open"><svg class="i"><use href="#i-plus"/></svg>Import settings</button>
       </div>
     </div>
-    <form class="group android-only not-tv" id="disguise-form">
-      <div class="label"><svg class="i"><use href="#i-calc"/></svg>Look like a calculator</div>
-      <div class="hint" id="disguise-hint"></div>
-      <div class="input-row" id="disguise-set">
-        <input id="disguise-code" inputmode="numeric" maxlength="12" placeholder="A code of 4 to 12 digits" autocomplete="off">
-        <button class="btn primary" type="submit">Disguise</button>
-      </div>
-      <button class="btn" type="button" id="disguise-off" hidden>Show Foxhole again</button>
-    </form>
     <div class="group" id="dns-group" hidden>
       <div class="row-line">
         <div><div class="label"><svg class="i"><use href="#i-tv"/></svg>Smart DNS for a TV or console</div><div class="hint" id="dns-hint"></div></div>
@@ -271,26 +335,23 @@
         <div class="label"><svg class="i"><use href="#i-shield"/></svg>VPN relay<span class="tier" id="relay-badge"></span></div>
         <div class="hint" id="relay-about"></div>
         <div class="hint" id="relay-state"></div>
-        <input class="not-tv" id="relay-id" placeholder="Apps Script deployment ID" autocomplete="off" spellcheck="false">
-        <div class="pw-wrap not-tv"><input id="relay-key" type="password" placeholder="Auth key" autocomplete="off"><button class="mini" type="button" id="relay-reveal" title="Show"><svg class="i"><use href="#i-eye"/></svg></button></div>
+        <input id="relay-id" placeholder="Apps Script deployment ID" autocomplete="off" spellcheck="false">
+        <div class="pw-wrap"><input id="relay-key" type="password" placeholder="Auth key" autocomplete="off"><button class="mini" type="button" id="relay-reveal" title="Show"><svg class="i"><use href="#i-eye"/></svg></button></div>
         <div class="cert-line">
-          <button class="btn primary wizard-btn desktop-only" type="button" id="relay-wizard"><svg class="i"><use href="#i-spark"/></svg>Set up step by step</button>
-          <!-- a phone or TV gets one made on a computer (app.js relayWait) -->
-          <button class="btn primary wizard-btn android-only" type="button" id="relay-get"><svg class="i"><use href="#i-relay"/></svg><span></span></button>
+          <button class="btn primary wizard-btn" type="button" id="relay-wizard"><svg class="i"><use href="#i-spark"/></svg>Set up step by step</button>
           <button class="btn" type="button" id="relay-check"><svg class="i"><use href="#i-plug"/></svg>Check</button>
         </div>
         <div class="row-btns" id="relay-more">
-          <button class="btn not-tv" type="button" id="relay-send"><svg class="i"><use href="#i-share"/></svg>Send to a TV or phone</button>
-          <button class="btn tv-only" type="button" id="relay-remove"><svg class="i"><use href="#i-logout"/></svg>Remove</button>
+          <button class="btn" type="button" id="relay-send"><svg class="i"><use href="#i-share"/></svg>Send to a TV or phone</button>
         </div>
         <div class="note" id="relay-check-state"></div>
       </form>
-      <div class="group not-tv" id="cert-group">
+      <div class="group" id="cert-group">
         <div class="label"><svg class="i"><use href="#i-lock"/></svg>Relay certificate</div>
         <div class="hint">The relay can only fetch web pages, so Foxhole opens each site's encryption on this computer, with certificates from its own authority: made here, and never sent anywhere. Browsers and apps trust it once.</div>
         <div class="cert-line"><span id="cert-state"></span><button class="btn" type="button" id="cert-btn"></button></div>
-        <div class="hint desktop-only">Terminal tools (npm, pip, git, curl…) keep their own list: paste this into a terminal and they trust it too, and use the proxy.</div>
-        <button class="btn desktop-only" type="button" data-act="copyEnv" data-copied><svg class="i"><use href="#i-copy"/></svg>Copy terminal setup</button>
+        <div class="hint">Terminal tools (npm, pip, git, curl…) keep their own list: paste this into a terminal and they trust it too, and use the proxy.</div>
+        <button class="btn" type="button" data-act="copyEnv" data-copied><svg class="i"><use href="#i-copy"/></svg>Copy terminal setup</button>
       </div>
     </div>
     <div class="note" id="settings-note"></div>
@@ -303,11 +364,27 @@
         <button class="btn" type="button" id="tvsend-open"><svg class="i"><use href="#i-tv"/></svg>Sign in a TV or phone</button>
       </div>
     </div>
+    <!-- Foxhole's news (news.ts; app.js renderPosts): the newest post's title, and the way to all of them -->
+    <div class="group" id="news-group" hidden>
+      <button class="card link news-card" type="button" id="open-news"><span class="ico"><svg class="i"><use href="#i-news"/></svg></span><div class="body"><div class="k">News</div><div class="v" id="news-latest"></div><div class="s" id="news-meta"></div></div><span class="tier new" id="news-new" hidden>New</span><svg class="i chev"><use href="#i-chevron"/></svg></button>
+    </div>
+    <!-- Foxhole's Telegram channel (main.js LINKS.telegram), a card in Telegram's blue -->
+    <div class="group">
+      <button class="card link tg-card" type="button" data-open="telegram"><span class="ico"><svg class="i"><use href="#i-telegram-logo"/></svg></span><div class="body"><div class="k">Telegram</div><div class="v">Fox Knocks</div><div class="s">Foxhole's news and new versions</div></div><svg class="i chev"><use href="#i-chevron"/></svg></button>
+    </div>
     <div class="group about">
       <svg class="logo"><use href="#fox"/></svg>
-      <div class="grow"><b>Foxhole <span id="about-ver"></span></b><span id="about-update">Firefox's free VPN for your whole system. Unofficial, not affiliated with Mozilla.</span><span class="credit" data-brand-keep>Based on Foxhole VPN by Diercohen (MIT License)</span></div>
+      <div class="grow"><b>Foxhole <span id="about-ver"></span></b><span id="about-update">Firefox's free VPN for your whole system. Unofficial, not affiliated with Mozilla.</span></div>
       <button class="btn" id="open-repo"><svg class="i"><use href="#i-github"/></svg>GitHub</button>
     </div>
+  </div>
+</section>
+
+<!-- Settings → News: every post there is for this device, the newest first (app.js drawPosts); one opens in its dialog -->
+<section class="sheet glass" id="sheet-news" aria-label="News">
+  <header><span class="badge"><svg class="i"><use href="#i-news"/></svg></span><div><h2>News</h2><p>From Foxhole's developer, the newest first.</p></div><button class="icon-btn close" data-close><svg class="i"><use href="#i-close"/></svg></button></header>
+  <div class="scroll">
+    <div class="group"><div class="posts" id="posts"></div></div>
   </div>
 </section>
 
@@ -318,7 +395,7 @@
       <div class="data-left" id="data-left"></div>
       <div class="hint" id="data-pace"></div>
     </div>
-    <div class="group">
+    <div class="group" id="data-sites-group">
       <div class="label">Through the VPN <span class="count" id="data-since"></span></div>
       <div class="rules" id="data-sites"></div>
       <div class="hint" id="data-direct"></div>
@@ -327,6 +404,12 @@
       <div class="row-line">
         <div><div class="label"><svg class="i"><use href="#i-eye"/></svg>Show hidden sites</div><div class="hint" id="data-hidden-hint"></div></div>
         <button class="switch" id="data-show-hidden" role="switch" aria-checked="false" aria-label="Show hidden sites"></button>
+      </div>
+    </div>
+    <div class="group">
+      <div class="row-line">
+        <div><div class="label"><svg class="i"><use href="#i-chart"/></svg>Usage monitor</div><div class="hint" id="data-count-hint"></div></div>
+        <button class="switch" id="data-count" role="switch" aria-checked="false" aria-label="Usage monitor"></button>
       </div>
     </div>
     <p class="fine" id="data-fine">Counted by Foxhole on this computer, the sites' own data only. Your other devices on this account spend the same month's data.</p>
@@ -354,17 +437,29 @@
 
 <!-- An update downloaded and installed: restart into it now, or later -->
 <!-- vpn.mozilla.org doesn't connect while Google does: blocked here; a relay gets around it -->
+<!-- One of Foxhole's news (news.ts; app.js showPost): its words, pictures and videos, with its own buttons. It comes up
+     by itself once, with nothing else on screen, and from Settings → News; any other dialog is over it -->
+<div class="modal backdrop" id="post-modal" role="dialog" aria-modal="true" aria-labelledby="post-title">
+  <div class="box glass">
+    <p class="kicker"><svg class="i"><use href="#i-news"/></svg><span>News</span><span id="post-date"></span></p>
+    <h2 id="post-title"></h2>
+    <div class="notes post" id="post-body" tabindex="0"></div>
+    <div class="actions">
+      <button class="btn" type="button" id="post-close"></button>
+      <button class="btn primary" type="button" id="post-go"></button>
+    </div>
+  </div>
+</div>
+
 <div class="modal backdrop" id="blocked-modal">
   <div class="box glass">
     <div class="lock-orb"><svg class="i"><use href="#i-shield"/></svg></div>
     <h2 id="blocked-title">Mozilla's VPN service is blocked here</h2>
     <p id="blocked-why">It seems your government or internet provider blocks Firefox's VPN service (vpn.mozilla.org) in your country.</p>
-    <p class="relay-only" id="blocked-how">A relay gets around it: a free script on your own Google account that asks Mozilla for Foxhole, from Google. Setting it up takes a few minutes, and Foxhole shows you each click.</p>
-    <!-- a phone's or TV's: the relay's made on a computer, then brought here by its code (app.js relayWait) -->
-    <ol class="steps android-only" id="blocked-steps"></ol>
+    <p id="blocked-how">A relay gets around it: a free script on your own Google account that asks Mozilla for Foxhole, from Google. Setting it up takes a few minutes, and Foxhole shows you each click.</p>
     <div class="actions">
       <button class="btn" type="button" id="blocked-later">Not now</button>
-      <button class="btn primary relay-only" type="button" id="blocked-setup"><svg class="i"><use href="#i-spark"/></svg><span>Set up a relay</span></button>
+      <button class="btn primary" type="button" id="blocked-setup"><svg class="i"><use href="#i-spark"/></svg><span>Set up a relay</span></button>
     </div>
   </div>
 </div>
@@ -384,11 +479,11 @@
 </div>
 
 <!-- relay mode: this computer doesn't trust Foxhole's certificate yet, so sites won't open -->
-<div class="modal backdrop" id="trust-modal">
+<div class="modal backdrop relay" id="trust-modal">
   <div class="box glass">
     <div class="lock-orb relay"><svg class="i"><use href="#i-lock"/></svg></div>
     <h2>One more step: trust Foxhole's certificate</h2>
-    <p>The relay can only fetch web pages, so Foxhole opens each site's encryption on this computer to carry it, with certificates from its own authority: made on this computer, and never sent anywhere.</p>
+    <p id="trust-why">The relay can only fetch web pages, so Foxhole opens each site's encryption on this computer to carry it, with certificates from its own authority: made on this computer, and never sent anywhere.</p>
     <p id="trust-how"></p>
     <div class="actions">
       <button class="btn" type="button" id="trust-later">Not now</button>
@@ -403,6 +498,7 @@
     <div class="lock-orb"><svg class="i"><use href="#i-up"/></svg></div>
     <h2 id="notes-title"></h2>
     <div class="notes" id="notes-body" tabindex="0"></div>
+    <p class="fine notes-tg" data-t>Foxhole's news on Telegram: <span class="link" data-open="telegram">Fox Knocks</span></p>
     <div class="actions">
       <button class="btn" type="button" id="notes-later">Later</button>
       <button class="btn primary" type="button" id="notes-update"></button>
@@ -459,13 +555,13 @@
   </div>
 </div>
 
-<!-- An account signed in to: added, or already on the list (said so) -->
+<!-- An account signed in to: added, or already on the list (said so); the hot config's news; motion reduced by itself (Settings for it) -->
 <div class="modal backdrop" id="notice-modal">
   <div class="box glass">
     <div class="lock-orb"><svg class="i"><use href="#i-user"/></svg></div>
     <h2 id="notice-title"></h2>
     <p id="notice-text"></p>
-    <div class="actions"><button class="btn primary" type="button" id="notice-ok">OK</button></div>
+    <div class="actions"><button class="btn" type="button" id="notice-settings" hidden>Settings</button><button class="btn primary" type="button" id="notice-ok">OK</button></div>
   </div>
 </div>
 
@@ -480,7 +576,7 @@
     <div class="actions">
       <button class="btn" type="button" id="relaytest-again"><svg class="i"><use href="#i-refresh"/></svg>Check again</button>
       <button class="btn primary" type="button" id="relaytest-ok">Done</button>
-      <button class="btn desktop-only" type="button" id="relaytest-update"><svg class="i"><use href="#i-spark"/></svg>Update the script</button>
+      <button class="btn" type="button" id="relaytest-update"><svg class="i"><use href="#i-spark"/></svg>Update the script</button>
     </div>
   </div>
 </div>
@@ -513,26 +609,26 @@
   </div>
 </div>
 
-<!-- A TV (Android TV) signs in from a phone or computer on its network; a phone or computer too, by "Sign in from another device": its QR code and code (app.js tvPanel) -->
+<!-- "Sign in from another device": a phone or TV on this network that's signed in sends its sign-in here, by this QR code or code (app.js tvPanel) -->
 <div class="modal backdrop" id="tvwait-modal">
   <div class="box glass wide">
-    <h2 id="tvwait-title">Add a Mozilla account</h2>
+    <h2 id="tvwait-title">Sign in from another device</h2>
     <div id="tvwait-body"></div>
     <span class="link fine" id="tvwait-close">Cancel</span>
   </div>
 </div>
 
-<!-- A TV or phone gets its VPN relay from a computer or phone that has one (a relay is made on a computer): its QR code and code (app.js relayPanel) -->
-<div class="modal backdrop" id="relaywait-modal">
-  <div class="box glass wide">
-    <div class="lock-orb relay"><svg class="i"><use href="#i-relay"/></svg></div>
-    <h2>Get your VPN relay</h2>
-    <div id="relaywait-body"></div>
-    <span class="link fine" id="relaywait-close">Cancel</span>
+<!-- Foxhole on your phone (controller.js phoneOpen): the page's QR code on the local network, the Android app got here for
+     it, then the phone signed in from here (tvsend-modal, which comes over this one) -->
+<div class="modal backdrop" id="phone-modal" role="dialog" aria-modal="true" aria-labelledby="phone-title">
+  <div class="box glass">
+    <h2 id="phone-title">Foxhole on your phone</h2>
+    <div id="phone-body"></div>
+    <span class="link fine" id="phone-close">Close</span>
   </div>
 </div>
 
-<!-- A phone, computer or TV signs in a TV, phone or computer on its network (or sends a TV or phone its relay): the QR code scanned, or the code typed -->
+<!-- This computer signs in a TV, phone or computer on its network (or sends a TV or phone its relay): the QR code scanned, or the code typed -->
 <div class="modal backdrop" id="tvsend-modal">
   <div class="box glass">
     <div class="lock-orb" id="tvsend-orb"><svg class="i"><use href="#i-tv"/></svg></div>
@@ -610,6 +706,21 @@
       <button class="btn" type="button" id="logout-cancel">Cancel</button>
       <button class="btn primary" type="button" id="logout-ok" data-act="removeAccount"><svg class="i"><use href="#i-logout"/></svg><span id="logout-label"></span></button>
     </div>
+  </div>
+</div>
+
+<!-- The Data sheet's Usage monitor turned off: till Foxhole restarts, or always (which forgets the month's list too) -->
+<div class="modal backdrop" id="count-modal" role="dialog" aria-modal="true" aria-labelledby="count-title">
+  <div class="box glass">
+    <div class="lock-orb"><svg class="i"><use href="#i-chart"/></svg></div>
+    <h2 id="count-title">Turn off the usage monitor?</h2>
+    <p>Foxhole stops counting which sites spend the VPN's data on this computer. Data left still shows: it's Mozilla's own count.</p>
+    <p>Always also forgets this month's list. You can turn it back on here any time.</p>
+    <div class="actions">
+      <button class="btn" type="button" id="count-pause">Till Foxhole restarts</button>
+      <button class="btn primary" type="button" id="count-off">Always</button>
+    </div>
+    <span class="link fine" id="count-cancel">Keep it on</span>
   </div>
 </div>
 

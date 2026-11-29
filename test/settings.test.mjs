@@ -14,8 +14,14 @@ assert.deepEqual(
 );
 assert.deepEqual(split({ default: "sideways", rules: "all" }), { default: "vpn", rules: [] }, "nonsense: no split");
 assert.deepEqual(DEFAULTS.split, { default: "vpn", rules: [] }, "default: everything through the VPN");
+assert.deepEqual(split({ default: "vpn", rules: [], push: true }), { default: "vpn", rules: [], push: true }, "notifications around the VPN: kept when picked");
+assert.deepEqual(split({ default: "vpn", rules: [], push: "yes" }), { default: "vpn", rules: [] }, "and only then");
 assert.deepEqual(parseSettings('{"share":true,"autoConnect":false}'), { ...DEFAULTS, share: true }, "the removed auto connect option is dropped");
 assert.deepEqual(parseSettings("not json"), DEFAULTS, "corrupt file: defaults");
+// the Locations' sort (servercheck.ts LocSort): Firefox's or by name kept; the quickest first, the default, and anything else: no key
+assert.equal(parseSettings('{"sort":"free"}').sort, "free");
+assert.equal(parseSettings('{"sort":"name"}').sort, "name");
+assert.ok(!("sort" in parseSettings('{"sort":"speed"}')) && !("sort" in parseSettings('{"sort":"ping"}')), "the default and a stranger: none");
 assert.deepEqual(parseSettings("null"), DEFAULTS, "null: defaults");
 assert.deepEqual(parseSettings('{"share":"yes","port":70000}'), DEFAULTS, "bad values dropped");
 
@@ -76,6 +82,9 @@ console.log("ok - settings parsing and LAN address, Telegram's links, network ru
 // Hidden sites in the Data list
 assert.deepEqual(parseSettings(JSON.stringify({ hiddenSites: ["a.com", "a.com", 5, "", "b.com"] })).hiddenSites, ["a.com", "b.com"]);
 assert.equal(parseSettings("{}").hiddenSites, undefined, "none: no key");
+// Usage monitor off for good: false, or no key (on)
+assert.equal(parseSettings(JSON.stringify({ countSites: false })).countSites, false);
+for (const v of [true, 0, "false", null]) assert.ok(!("countSites" in parseSettings(JSON.stringify({ countSites: v }))), `countSites ${JSON.stringify(v)}: on, no key`);
 assert.deepEqual(withHidden(["a.com"], "b.com", true), ["a.com", "b.com"]);
 assert.deepEqual(withHidden(["a.com"], "a.com", true), ["a.com"], "hiding twice: once");
 assert.equal(withHidden(["a.com"], "a.com", false), undefined, "the last one shown: none");

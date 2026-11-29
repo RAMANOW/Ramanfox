@@ -10,13 +10,15 @@ import { createTray } from "./tray.js";
 import "./renderer/fa.js"; // foxholeWords: for Settings → Language
 import "./renderer/ru.js";
 import { createBadge } from "./badge.js";
-import { Updater } from "./updater.js";
+import { Updater, afterExit } from "./updater.js";
+import { PhoneApk } from "./phoneapk.js";
 import { AUTOSTART_FLAG, loginItem } from "./autostart.js";
 import { REPO_URL } from "./dist/ui.js";
 import { FULL_DISK_ACCESS } from "./dist/profile.js";
 import { useFastlyFallback } from "./dist/dns.js";
 import { saveDesktopApp } from "./dist/fxalogin.js";
-import { closeSignIn, openSignIn } from "./signinwindow.js";
+import { closeSignIn, openSignIn, signInWords } from "./signinwindow.js";
+import { frameRouter, guardFrames } from "./videoframes.js";
 
 // Two copies would fight over the proxy's port and the routes: a second one only brings up the first.
 if (!app.requestSingleInstanceLock()) process.exit(0);
@@ -30,6 +32,7 @@ useFastlyFallback(); // where the network drops Fastly's addresses Mozilla's hos
 const TELEGRAM = /^tg:\/\/socks\?server=127\.0\.0\.1&port=\d{1,5}$/;
 const LINKS = {
   repo: REPO_URL, releases: `${REPO_URL}/releases`, firefox: "https://www.mozilla.org/firefox/new/",
+  telegram: "https://t.me/FoxKnocks", // Foxhole's channel: its news and new versions
   relay: `${REPO_URL}#where-vpnmozillaorg-is-blocked-eg-iran`,
   gas: "https://script.google.com/home", // Google Apps Script, for the relay's setup
   fda: FULL_DISK_ACCESS, // macOS: where the app is allowed to read Firefox's profile
@@ -39,9 +42,10 @@ const LINKS = {
 // What the window may ask for: the Controller's actions, nothing else of it
 const ACTIONS = new Set([
   "state", "power", "connect", "disconnect", "toggleGlobal", "submitPassword", "cancelPassword", "retryOffline", "cancelOffline", "connectAnyway",
-  "setShare", "setLang", "setSmartDns", "allowRouter", "setPort", "setLogin", "setRelay", "checkRelay", "closeRelayTest", "relaySetup", "openSettings", "openSplit", "appIcons", "traffic", "hideSite", "setSplitDefault", "setSmart", "checkSite", "shareOpen", "importCheck", "importSettings", "newsShown", "setNetRule", "addRule", "toggleRule", "removeRule",
-  "logs", "copy", "copyLogs", "openFirefox", "copySnippet", "reloadList",
-  "addAccount", "useAccount", "removeAccount", "refreshAccounts", "dismissLow", "retrySignIn", "checkEntitled", "tvWait", "tvFind", "tvSend", "showWifiName",
+  "setShare", "setLang", "setSmartDns", "allowRouter", "setPort", "setLogin", "setRelay", "checkRelay", "closeRelayTest", "relaySetup", "openSettings", "openSplit", "appIcons", "traffic", "hideSite", "setCounting", "motionEnv", "setReduceMotion", "motionNoticeSeen", "setSplitDefault", "setSmart", "checkSite", "shareOpen", "importCheck", "importSettings", "newsShown", "posts", "postImages", "postSeen", "badgesSeen", "badgeClicked", "setNetRule", "addRule", "toggleRule", "removeRule",
+  "setBlockList", "addBlockRule", "toggleBlockRule", "removeBlockRule", "setYoutubeAds",
+  "logs", "copy", "copyLogs", "openFirefox", "copySnippet", "reloadList", "checkServers", "setSort",
+  "addAccount", "useAccount", "removeAccount", "refreshAccounts", "avatars", "dismissLow", "retrySignIn", "checkEntitled", "tvWait", "tvFind", "tvSend", "showWifiName", "phoneOpen",
   "trustCa", "untrustCa", "dismissTrust", "copyEnv",
 ]);
 
@@ -64,7 +68,7 @@ function updateTarget() {
     const bundle = resolve(process.execPath, "../../..");
     return writable(dirname(bundle), bundle) && statSync(bundle).dev === statSync(homedir()).dev ? { kind: "mac", bundle } : null;
   }
-  if (process.platform === "win32") return process.arch === "ia32" ? null : { kind: "win", exe: process.execPath };
+  if (process.platform === "win32") return process.arch === "ia32" ? null : { kind: "win" };
   if (process.platform === "linux" && process.arch === "x64") {
     // an AppImage in a folder it may write; or the .deb, installed with dpkg
     const file = process.env.APPIMAGE;
@@ -83,14 +87,20 @@ function autostartItem() {
 const autostart = autostartItem();
 const startHidden = process.argv.includes(AUTOSTART_FLAG);
 // a restart (an update, Full Disk Access) is one the user asked for: with the window
-const restartArgs = () => process.argv.slice(1).filter((a) => a !== AUTOSTART_FLAG && a !== "--whole-system" && a !== "--reconnect");
+const restartArgs = () => process.argv.slice(1).filter((a) => a !== AUTOSTART_FLAG && a !== "--whole-system" && a !== "--reconnect" && a !== "--updated");
 
 const updater = new Updater({ dir: join(app.getPath("userData"), "update"), downloads: app.getPath("downloads"), target: updateTarget(), ways: () => controller.updateWays(), changed: () => controller.emit("change") });
+// Foxhole for Android, for a phone on this computer's Wi-Fi ("Foxhole on your phone"): by the same ways as updates
+const phoneApk = new PhoneApk({ dir: join(app.getPath("userData"), "phone"), ways: () => controller.updateWays(), changed: () => controller.emit("change") });
 const controller = new Controller({
   copy: (text) => clipboard.writeText(text),
   updates: updater,
-  openSignIn: () =>
-    openSignIn({ title: foxholeWords(controller.state().settings.lang)`Sign in to your Mozilla account`, parent: win ?? undefined, done: (account) => controller.signedIn(account) }),
+  phoneApk,
+  words: (lang) => foxholeWords(lang), // the page the phone opens, in Settings → Language
+  openSignIn: () => {
+    const { settings, motion } = controller.state();
+    openSignIn({ words: signInWords(foxholeWords(settings.lang)), rtl: settings.lang === "fa", calm: motion.reduced, parent: win ?? undefined, done: (account) => controller.signedIn(account) });
+  },
   // split tunneling's app chips: an .app's or .exe's own icon. macOS's getFileIcon gives a stand-in for apps
   // (a grey square), its Quick Look thumbnail the real one.
   fileIcon: (path) =>
@@ -113,6 +123,25 @@ function show() {
   if (win.isMinimized()) win.restore();
   win.show();
   win.focus();
+}
+
+/**
+ * The notification for a message's button (controller.js #message's act), in Settings' language: what's blocked here,
+ * and what a click on it does (as the toast's button).
+ */
+function offerNote(s, a) {
+  const lang = s.settings.lang;
+  const t = foxholeWords(lang);
+  const name = (code) => foxholeCountry(lang, code) || (s.countries.find((c) => c.code === code)?.name ?? code);
+  if (a.kind === "connect") {
+    const to = name(a.code);
+    if (!a.from) return { title: t`Connect failed`, body: t`Click to connect to ${to}, which works here` };
+    return s.active === a.from
+      ? { title: t`${name(a.from)} got blocked on this network`, body: t`Click to switch to ${to}, which works here` }
+      : { title: t`${name(a.from)} is blocked on this network`, body: t`Click to connect to ${to}, which works here` };
+  }
+  if (a.kind !== "relay" && a.kind !== "setupRelay") return null;
+  return { title: t`Firefox VPN is blocked on this network`, body: a.kind === "relay" ? t`Click to use Relay, which goes through Google` : t`Click to set up Relay, which goes through Google` };
 }
 
 app.on("second-instance", (_e, argv) => argv.includes(AUTOSTART_FLAG) || show());
@@ -151,25 +180,39 @@ app.whenReady().then(() => {
     if (done) return;
     e.preventDefault();
     win.hide();
+    // a post's video playing stops with it (app.js stopVideos): closed, the window shouldn't go on sounding from the
+    // tray. Minimized or behind another window it plays on, as someone following its steps there has it
+    void win.webContents.executeJavaScript('document.dispatchEvent(new Event("foxhole-closed"))').catch(() => {});
     if (told || process.platform === "darwin" || !Notification.isSupported()) return;
     told = true;
     const t = foxholeWords(controller.state().settings.lang);
     new Notification({ title: t`Foxhole is still running`, body: t`It's in the tray: open it or quit it from there.`, icon: here("build/icon.png") }).show();
   });
+  // come back to (from Firefox, where the VPN's turned on for the account): whether it has been, looked at now
+  for (const back of ["focus", "show"]) win.on(back, () => controller.backInView());
+  // a video in one of the news' posts plays in YouTube's or Aparat's player, in a frame (videoframes.js): what it may do
+  guardFrames(win.webContents.session, `${REPO_URL}/`);
+  // and nothing of it past the proxy: WebRTC's UDP goes by no proxy, and would tell the player this network's address
+  win.webContents.setWebRTCIPHandlingPolicy("disable_non_proxied_udp");
   void win.loadFile(here("renderer/index.html"));
 
+  // Firefox VPN blocked here, no relay yet: what Relay is, and its setup (the Locations' "What's Relay?")
+  const setupRelay = () => (show(), void win?.webContents.executeJavaScript('document.getElementById("relay-modal").classList.add("on")'));
   const tray = createTray(
     controller,
     {
       connect: (code) => controller.pick(code),
       disconnect: () => controller.disconnect(),
-      cancel: () => controller.cancelOffline(), // a connect waiting for the internet
+      cancel: () => (controller.cancelOffline(), controller.cancelConnect()), // a connect waiting for the internet, or under way
       retry: () => controller.retryOffline(),
       toggleGlobal: () => controller.setMode(),
       show,
       update: restartToUpdate,
       // the window's Update button: what's new, then its button downloads it
       getUpdate: () => (show(), void win?.webContents.executeJavaScript('document.getElementById("update").click()')),
+      // Settings' Foxhole on your phone: its dialog, over the main screen
+      phone: () => (show(), void win?.webContents.executeJavaScript('document.getElementById("phone-open").click()')),
+      setupRelay,
       releases: () => shell.openExternal(LINKS.releases),
       quit: () => app.quit(),
     },
@@ -180,24 +223,58 @@ app.whenReady().then(() => {
   // State goes to the window and the tray at most every 50 ms, and each second anyway (split tunneling's counts climb as sites load).
   let timer = null;
   let offlineShown = 0; // the connect waiting for the internet the window was brought up for: once, not on each state
+  let asked = null; // the sign-in or password popup it was brought up for, the same way
+  let offered = 0; // the last message with a button (blocked here) a notification was shown for: once each
+  let offeredNote = null; // and that notification, held: one collected as garbage loses its click (Windows)
+  // a post's video comes through the VPN while it's on (videoframes.js), at the proxy's port for the window, where
+  // YouTube isn't taken over (Shield's YouTube switch). Not through the relay: its proxy opens HTTPS with Foxhole's
+  // own certificate, which the window needn't trust, and a video is more than it carries
+  const routeFrames = frameRouter(win.webContents.session);
+  let sent = ""; // the state the window last heard, and when
+  let sentAt = 0;
   controller.on("change", () => {
     timer ??= setTimeout(() => {
       timer = null;
       if (win.isDestroyed()) return;
       const state = controller.state();
-      win.webContents.send("state", state);
+      // The window hears a state that's changed, and twice a minute one that hasn't (its "5 min ago" goes by the
+      // clock). Each second's look, below, finds most states as they were: sent all the same, each was read through,
+      // laid out and drawn again in a window that mostly isn't looked at.
+      const now = JSON.stringify(state);
+      if (now !== sent || Date.now() - sentAt >= 30_000) {
+        sent = now;
+        sentAt = Date.now();
+        win.webContents.send("state", state);
+      }
       tray.update();
       badge.update(state);
-      // The password popup or a sign-in, asked for from the tray: they're in the window
-      if ((state.pw || !["checking", "ready"].includes(state.auth.stage)) && !win.isVisible()) show();
+      routeFrames(state.relayOn ? null : (controller.frameVia() ?? null));
+      // The password popup or a sign-in, asked for from the tray: they're in the window. Once each: brought up on each
+      // state, it came back each second that it was hidden or minimized, and the user couldn't get to another window
+      // while it couldn't get the VPN's token. Its tries again (checking) aren't a new one; signed in, the next is.
+      const ask = state.pw ? `pw ${state.pw.for}` : state.auth.stage === "ready" ? null : state.auth.stage === "checking" ? asked : state.auth.stage;
+      if (ask && ask !== asked && !win.isVisible()) show();
+      asked = ask;
       // Connect from the tray with no internet: the window says so, once (a start at login waits without it)
       const off = state.offline;
       if (off && !off.quiet && off.id !== offlineShown) {
         offlineShown = off.id;
         if (!win.isVisible()) show();
       }
-      // signed in with the sign-in window's session: it's done
-      if (state.auth.stage === "ready") closeSignIn();
+      // A location blocked here, said while the window isn't in front (a connect from the tray, or the one in use got
+      // blocked meanwhile): a notification, whose click does what the toast's button would. Once each.
+      const m = state.message;
+      if (m?.act && m.id !== offered && !win.isFocused() && Notification.isSupported()) {
+        offered = m.id;
+        const note = offerNote(state, m.act);
+        if (note) {
+          const n = (offeredNote = new Notification({ ...note, icon: here("build/icon.png") }));
+          n.on("click", () => (m.act.kind === "setupRelay" ? setupRelay() : controller.pick(m.act.kind === "relay" ? "RELAY" : m.act.code)));
+          n.show();
+        }
+      }
+      // signed in with the sign-in window's session (or it can't be for now, which this window says): that one's done
+      closeSignIn(state.auth.stage);
     }, 50);
   });
   setInterval(() => controller.emit("change"), 1000);
@@ -211,8 +288,11 @@ app.whenReady().then(() => {
     }, 150);
   });
 
+  // from the window's own page only: not from a frame in it (a post's video), which has no way to ask anyway (the
+  // preload is the page's alone)
+  const mine = (e) => e.sender === win.webContents && e.senderFrame === win.webContents.mainFrame;
   ipcMain.handle("act", (e, name, ...args) => {
-    if (e.sender !== win.webContents || !(ACTIONS.has(name) || ["restartToUpdate", "relaunch", "update", "installUpdateFile", "showUpdateFile", "autostart"].includes(name))) throw new Error(`no such action: ${name}`);
+    if (!mine(e) || !(ACTIONS.has(name) || ["restartToUpdate", "relaunch", "update", "installUpdateFile", "showUpdateFile", "autostart"].includes(name))) throw new Error(`no such action: ${name}`);
     // with no argument, only asks; null: this copy can't
     if (name === "autostart") return autostart && (args.length && autostart.set(args[0] === true), autostart.on());
     if (name === "update") return updater.update(); // resolves once the new version is ready (true) or the try failed
@@ -224,10 +304,11 @@ app.whenReady().then(() => {
     if (name === "toggleGlobal") return controller.setMode();
     return name === "restartToUpdate" ? restartToUpdate() : controller[name](...args);
   });
-  // a named link, or a page of the repo (the update's notes link its pull requests)
-  // a named link, a page of the repo, or Telegram's own link to this computer's proxy (the proxy card's button)
-  const link = (which) => LINKS[which] ?? (typeof which === "string" && (which.startsWith(`${REPO_URL}/`) || TELEGRAM.test(which)) ? which : null);
-  ipcMain.handle("open", (e, which) => e.sender === win.webContents && link(which) && shell.openExternal(link(which)));
+  // a named link, a page of the repo (the update's notes link its pull requests), Telegram's own link to this computer's
+  // proxy (the proxy card's button), or an address one of the news' posts links (its signed feed's: its button's, a
+  // link in its words, a video's page)
+  const link = (which) => LINKS[which] ?? (typeof which === "string" && (which.startsWith(`${REPO_URL}/`) || TELEGRAM.test(which) || controller.newsLink(which)) ? which : null);
+  ipcMain.handle("open", (e, which) => mine(e) && link(which) && shell.openExternal(link(which)));
 
   // Shutting down or restarting with global mode on: hold it until the routes and DNS are back (Linux, macOS)
   powerMonitor.on("shutdown", (e) => {
@@ -235,11 +316,17 @@ app.whenReady().then(() => {
     app.quit();
   });
 
-  // opened by hand it waits for the user; at login, or a restart it was connected before, it connects
-  const whole = process.argv.includes("--whole-system");
-  const connect = startHidden || whole || process.argv.includes("--reconnect");
+  // opened by hand it waits for the user; at login, or a restart it was connected before, it connects. Windows'
+  // installer starts an update with --updated alone: the version before left its arguments (updater.js resumed)
+  const argv = process.argv.includes("--updated") ? [...process.argv, ...updater.resumed()] : process.argv;
+  const whole = argv.includes("--whole-system");
+  const connect = startHidden || whole || argv.includes("--reconnect");
   (startHidden ? controller.wholeWithoutAsking() : Promise.resolve(whole)).then((global) => controller.start({ connect, global })).catch((err) => {
-    dialog.showErrorBox("Foxhole couldn't start", err.message);
+    let lang = "en"; // Settings' language, if the core got as far as its settings
+    try {
+      lang = controller.state().settings.lang;
+    } catch {}
+    dialog.showErrorBox(foxholeWords(lang)`Foxhole couldn't start`, err.message);
     app.quit();
   });
   updater.start();
@@ -258,10 +345,11 @@ app.on("before-quit", (e) => {
     done = true;
     // the restart into it turns whole-system mode back on if it was
     const args = [...restartArgs(), ...(whole ? ["--whole-system"] : active ? ["--reconnect"] : [])];
-    // a downloaded version goes in (Windows: only on a restart, its installer then starts it)
+    // a downloaded version goes in (Windows: only on "Install", its installer then starts it)
     const started = updater.install({ relaunch, args });
-    // an AppImage from its file: the folder it runs from goes away with it
-    if (relaunch && !started) app.relaunch({ execPath: process.env.APPIMAGE ?? process.execPath, args });
+    // Linux from a shell of its own (updater.js afterExit), where Electron's relauncher left it closed: an AppImage from
+    // its file, as the folder it runs from goes away with it
+    if (relaunch && !started) process.platform === "linux" ? afterExit([process.env.APPIMAGE ?? process.execPath, ...args]) : app.relaunch({ execPath: process.execPath, args });
     app.exit(0); // a dial or IP check still in flight mustn't hold the quit
   });
 });

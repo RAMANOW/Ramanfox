@@ -6,8 +6,26 @@ import { flag } from "./dist/ui.js";
 import "./renderer/fa.js"; // foxholeWords, foxholeCountry: for Settings → Language
 import "./renderer/ru.js";
 
-/** A country as the menu names it, in the menu's language: its flag is the item's picture (flagIcon). */
-const named = (s, code) => foxholeCountry(s.settings?.lang, code) || (s.countries.find((c) => c.code === code)?.name ?? code);
+const FASTEST = "FASTEST"; // "Fastest here" (servercheck.ts FASTEST_CODE): whichever answers here quickest, picked as it connects
+
+/** A country as the menu names it, in the menu's language: its flag is the item's picture (flagIcon). "Fastest here", as a place. */
+const named = (s, code) =>
+  code === FASTEST ? foxholeWords(s.settings?.lang)`the quickest location here`
+  : foxholeCountry(s.settings?.lang, code) || (s.countries.find((c) => c.code === code)?.name ?? code);
+
+/**
+ * What the last message offers (controller.js #message's act), as an item under Connect: where it works, the relay,
+ * or the relay's setup (in the window); none once it's done, or while connecting.
+ */
+function offer(s, t, act) {
+  const a = s.message?.act;
+  if (!a || s.busy || s.restoring) return [];
+  if (a.kind === "connect" && a.code !== s.active)
+    return [{ label: s.active ? t`Switch to ${named(s, a.code)} · works here` : t`Connect to ${named(s, a.code)} · works here`, click: () => act.connect(a.code), ...flagIcon(a.code) }];
+  if (a.kind === "relay" && s.active !== "RELAY") return [{ label: t`Use Relay`, click: () => act.connect("RELAY") }];
+  if (a.kind === "setupRelay") return [{ label: t`Set up Relay…`, click: () => act.setupRelay() }];
+  return [];
+}
 
 /** A country's flag picture (build/flags, made by flag-icons.mjs; Electron finds its @2x), or null. */
 const flagFiles = new Map();
@@ -40,6 +58,7 @@ export function trayView(s, act) {
             : s.active ? t`Connected · ${named(s, s.active)}` : t`Not connected`;
   const ready = s.auth.stage === "ready" && !s.busy && !s.restoring;
   const here = s.active ?? s.offline?.code ?? s.selected; // where Connect goes, and the location ticked
+  const ticked = s.selected === FASTEST ? FASTEST : here; // connected through "Fastest here": it, not its pick
   return {
     // relay mode: a purple dot where Firefox VPN's is mint or pink (on macOS, monochrome: "Relay" beside it)
     icon: s.globalOn ? (s.relayOn ? "relayGlobal" : "global") : s.active ? (s.relayOn ? "relay" : "on") : "off",
@@ -51,7 +70,10 @@ export function trayView(s, act) {
       ...(s.active && s.ip ? [{ label: `IP ${s.ip}`, enabled: false }] : []),
       { type: "separator" },
       // each click in its own arrow: Electron calls it with (menuItem, window, event)
-      ...(s.active
+      // connecting: it stops (controller.js cancelConnect), as the window's orb, a Cancel meanwhile, does
+      ...(s.busy && s.connecting && !s.restoring
+        ? [{ label: t`Cancel connecting`, click: () => act.cancel() }]
+        : s.active
         ? [{ label: t`Disconnect`, enabled: ready, click: () => act.disconnect() }]
         : s.offline
           ? [
@@ -59,6 +81,7 @@ export function trayView(s, act) {
               { label: t`Cancel connecting`, enabled: ready, click: () => act.cancel() },
             ]
           : [{ label: here ? t`Connect to ${named(s, here)}` : t`Connect`, enabled: ready && !!here, click: () => act.connect(), ...flagIcon(here) }]),
+      ...offer(s, t, act),
       { label: t`Whole system`, type: "checkbox", checked: s.active ? s.globalOn : s.wantGlobal, enabled: ready, click: () => act.toggleGlobal() },
       {
         label: t`Location`,
@@ -66,18 +89,28 @@ export function trayView(s, act) {
         submenu: s.countries
           .filter((c) => c.available || c.locked)
           .flatMap((c) => [
-            { label: named(s, c.code), type: "radio", checked: c.code === here, click: () => act.connect(c.code), ...flagIcon(c.code) },
-            ...(c.code === "RELAY" ? [{ type: "separator" }] : []), // the relay, first, apart from the countries
+            // blocked here (servercheck.ts): said, as the window's list does; still there to pick, as a network can change its mind.
+            // "Fastest here": where it goes now
+            {
+              label: c.code === FASTEST ? (c.to ? t`Fastest here · ${named(s, c.to)}` : t`Fastest here`) : c.here?.s === "blocked" ? t`${named(s, c.code)} · blocked here` : named(s, c.code),
+              type: "radio",
+              checked: c.code === ticked,
+              click: () => act.connect(c.code),
+              ...flagIcon(c.code),
+            },
+            ...(c.code === FASTEST ? [{ type: "separator" }] : []), // the relay and "Fastest here", first, apart from the countries
           ]),
       },
       { type: "separator" },
       ...(s.update?.ready
-        ? [{ label: t`Restart to Update (${s.update.version})`, click: () => act.update() }]
+        ? [{ label: s.update.kind === "win" ? t`Install Update (${s.update.version})` : t`Restart to Update (${s.update.version})`, click: () => act.update() }]
         : s.update
           ? [s.update.auto
             ? { label: s.update.phase ? t`Updating to ${s.update.version}…` : t`Update to Foxhole ${s.update.version}`, enabled: !s.update.phase, click: () => act.getUpdate() }
             : { label: t`Get Foxhole ${s.update.version}…`, click: () => act.releases() }]
           : []),
+      // the Android app from here, over the Wi-Fi (the window's dialog: over the sign-in screens it couldn't be seen)
+      ...(s.phoneApp ? [{ label: t`Foxhole on your phone…`, enabled: s.auth.stage === "ready", click: () => act.phone() }] : []),
       { label: t`Show Foxhole`, click: () => act.show() },
       { label: t`Quit Foxhole`, click: () => act.quit() },
     ],

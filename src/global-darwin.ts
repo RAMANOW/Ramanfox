@@ -9,6 +9,7 @@ import { connect } from "node:net";
 import { PRIVATE_CIDRS, DOH_HOST, isVpnDev, stopProcess, OtherVpnError, runningVpnApps, SPLIT_ROUTES, type GlobalSessionOptions, type Rerouter } from "./global.js";
 import { GUARDIAN_HOST, pinGuardian } from "./guardian.js";
 import { currentSplit } from "./split.js";
+import { blockerDir, currentBlocker } from "./blocker.js";
 
 const exec = promisify(execFile);
 
@@ -139,6 +140,53 @@ const tcpProbe = (port: number) =>
 /** `route` arguments sending a route out the uplink: by its gateway, else its device. Pure. */
 const via = (up: MacRoute): string[] => (up.gw ? [up.gw] : ["-interface", up.dev]);
 
+/**
+ * Host routes that take addresses around the tunnel while relay checks use them (DarwinRouting.lend): a route here is
+ * for every app, so each goes as the last check on it ends, unless `kept` says it was pinned for good meanwhile. `run`
+ * runs a route command (quiet: a failure only logged).
+ */
+export function lentRoutes(run: (argv: string[], quiet?: boolean) => Promise<void>, kept: (ip: string) => boolean) {
+  const held = new Map<string, { n: number; added: Promise<void> }>();
+  const remove = async (ip: string) => void (kept(ip) || (await run(["route", "-n", "delete", "-host", ip], true)));
+  return {
+    /** Routes `ip` out `via` (the route command's arguments) till what it returns is called; throws if it can't. */
+    async lend(ip: string, via: string[]): Promise<() => Promise<void>> {
+      let l = held.get(ip);
+      if (!l) {
+        const mine = { n: 0, added: run(["route", "-n", "add", "-host", ip, ...via]) };
+        held.set(ip, (l = mine));
+        mine.added.catch(() => held.get(ip) === mine && held.delete(ip));
+      }
+      await l.added;
+      l.n++;
+      const lent = l;
+      let done = false;
+      return async () => {
+        if (done) return;
+        done = true;
+        if (--lent.n > 0) return; // another check's still on it
+        if (held.get(ip) === lent) held.delete(ip);
+        else if (held.has(ip)) return; // cleared, then lent again: the new route's
+        await remove(ip);
+      };
+    },
+    /** True once `ip`'s lent route is in (false if its add failed), null if none: kept, when `kept` says so from now. */
+    has(ip: string): Promise<boolean> | null {
+      return held.get(ip)?.added.then(() => true, () => false) ?? null;
+    },
+    /** The uplink moved: the routes go its new way. */
+    async move(via: string[]): Promise<void> {
+      for (const ip of held.keys()) if (!kept(ip)) await run(["route", "-n", "change", "-host", ip, ...via], true);
+    },
+    /** Removes them all (global mode's end): a check still on one goes on through the tunnel. */
+    async clear(): Promise<void> {
+      const ips = [...held.keys()];
+      held.clear();
+      for (const ip of ips) await remove(ip);
+    },
+  };
+}
+
 export class DarwinRouting implements Rerouter<MacRoute> {
   readonly #o: GlobalSessionOptions;
   #undo: string[][] = []; // privileged commands reversing what start() did
@@ -150,6 +198,7 @@ export class DarwinRouting implements Rerouter<MacRoute> {
   #directDns = false; // DNS not tunnelled: the resolvers are pinned too
   #orig: MacRoute | null = null;
   #pinnedIps: string[] = []; // VPN server + Guardian, kept across re-pins
+  #lent = lentRoutes((argv, quiet) => this.#o.priv.run(argv, quiet), (ip) => this.#pinnedIps.includes(ip)); // relay checks' (lend)
 
   constructor(o: GlobalSessionOptions) {
     this.#o = o;
@@ -224,11 +273,28 @@ export class DarwinRouting implements Rerouter<MacRoute> {
     }
   }
 
-  /** Pins one more VPN server (a country switch), kept across re-pins. */
+  /** Pins one more VPN server (a country switch), kept across re-pins. A relay check's route for it (lend) stays, for good. */
   async pin(ip: string): Promise<void> {
     if (this.#pinnedIps.includes(ip)) return;
+    const lent = this.#lent.has(ip);
+    if (lent) {
+      this.#pinnedIps.push(ip); // first: the check's end leaves its route then
+      if (await lent) return void this.#pinUndo.push(["route", "-n", "delete", "-host", ip]);
+      this.#pinnedIps.splice(this.#pinnedIps.indexOf(ip), 1);
+    }
     await this.#pinRoute("-host", ip, this.#orig!);
     this.#pinnedIps.push(ip);
+  }
+
+  /**
+   * Routes `ip` around the tunnel while a relay check reaches Google's front there (proxy.ts setLendDirect), till what
+   * it returns is called. macOS has no route for one app alone: every app's connections there go around meanwhile, so
+   * it's only for the check's while.
+   */
+  async lend(ip: string): Promise<() => Promise<void>> {
+    if (this.#pinnedIps.includes(ip)) return async () => {}; // around it for good already
+    if (!this.#orig) throw new Error("global mode isn't on");
+    return this.#lent.lend(ip, via(this.#orig));
   }
 
   /** Pins the resolvers the system uses now (direct DNS); returns them. */
@@ -257,6 +323,7 @@ export class DarwinRouting implements Rerouter<MacRoute> {
     for (const argv of this.#pinUndo.reverse()) await priv.run(argv, true);
     this.#pinUndo = [];
     await this.#pin(up);
+    await this.#lent.move(via(up));
     if (this.#directDns) await this.#pinResolvers(up);
     // The DNS setting belongs to the network service ("Wi-Fi"), so it survives a Wi-Fi
     // switch; only a move to another service (Ethernet) has to carry it over.
@@ -296,6 +363,7 @@ export class DarwinRouting implements Rerouter<MacRoute> {
     this.#relay = priv.relay?.spawn(relay) ?? priv.spawn(relay, true);
     this.#procs.push(this.#relay);
     await waitFor("the DNS relay", () => tcpProbe(53));
+    this.blockerChanged(); // on stdin, not in its command line (ps shows that); once sudo has read its password
     await this.#pointDns(service);
   }
 
@@ -313,6 +381,11 @@ export class DarwinRouting implements Rerouter<MacRoute> {
     this.#relay?.stdin?.write(`rules ${JSON.stringify(currentSplit())}\n`);
   }
 
+  /** Shield's settings or lists changed: the relay answers by the new ones, reading the lists from the user's folder. */
+  blockerChanged(): void {
+    this.#relay?.stdin?.write(`blocker ${JSON.stringify({ ...currentBlocker(), dir: blockerDir() })}\n`);
+  }
+
   /** Restores DNS and routing, stops tun2socks and the relay. Best-effort. */
   async stop(): Promise<void> {
     const { priv } = this.#o;
@@ -328,6 +401,7 @@ export class DarwinRouting implements Rerouter<MacRoute> {
     }
     for (const argv of this.#pinUndo.reverse()) await priv.run(argv, true);
     this.#pinUndo = [];
+    await this.#lent.clear();
     // sudo children may outlive the signal. The [x] keeps pkill from matching its own sudo.
     const pkill = async () => {
       await priv.run(["pkill", "-f", `${UTUN.slice(0, -1)}[${UTUN.slice(-1)}]`], true);

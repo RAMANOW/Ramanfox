@@ -20,7 +20,7 @@ import { X509Certificate } from "node:crypto";
 const { startProxy } = await import("../dist/proxy.js");
 const { caFiles, loadCa } = await import("../dist/mitm.js");
 loadCa(); // made (and trusted) before relay mode starts, as the app does
-const { relayCheck, relayVerdict, relayTest, onRelayNotice, onRelaySplit, setDirectDial, fakeName, splitCookies, fronted, untranslated, dnsAnswer, relayProblem } = await import("../dist/relaymode.js");
+const { relayCheck, relayVerdict, relayTest, onRelayNotice, onRelaySplit, setDirectDial, setAroundTun, fakeName, splitCookies, fronted, untranslated, dnsAnswer, relayProblem } = await import("../dist/relaymode.js");
 const { useSplit } = await import("../dist/split.js");
 const { answerAddrs } = await import("../dist/dns.js");
 
@@ -85,7 +85,11 @@ const wrap = (obj) => {
   const inner = JSON.stringify({ userHtml: JSON.stringify(obj) }).replace(/"/g, "\\x22");
   return `<html><script>goog.script.init("${inner}", "", undefined, true);</script></html>`;
 };
+const froms = []; // where each connection to it came from, and whether it's closed
 const front = tls.createServer({ key: readFileSync(path.join(dir, "k.pem")), cert: readFileSync(path.join(dir, "c.pem")) }, (s) => {
+  const from = { addr: s.remoteAddress.replace(/^::ffff:/, ""), closed: false };
+  froms.push(from);
+  s.on("close", () => (from.closed = true));
   http.createServer((req, res) => {
     let body = "";
     req.on("data", (d) => (body += d));
@@ -368,6 +372,52 @@ assert.equal(far.title, "Couldn't check your relay", "Google out of reach: not t
 assert.equal(wrongKey.title, "Your relay doesn't work");
 const away = await relayVerdict({ relay: conn.relay, server: { hostname: "127.0.0.1", ip: "127.0.0.1", port: 1 } });
 assert.match(away.text, /^Couldn't reach Google: /, "Google out of reach: not the keys' fault");
+// A check goes around global mode's tun, on this network's own internet, not through Firefox VPN: Google's front looked
+// up, and dialed as the way around says (from the uplink's address; Linux answers on all of 127/8, so the bind shows)
+const UPLINK = process.platform === "linux" ? "127.0.0.2" : "127.0.0.1";
+const asked = [];
+let back = 0;
+let up = true;
+const around = async (ip) => (asked.push(ip), { local: { localAddress: UPLINK, family: 4 }, done: async () => void back++ });
+setAroundTun(() => up, around);
+const byName = { relay: conn.relay, server: { hostname: "127.0.0.1", port: frontPort, quarantined: false } };
+froms.length = 0;
+const seenFirst = [];
+const direct = await relayTest(byName, (r) => seenFirst.push(r.title));
+assert.equal(direct.tone, "ok", "the relay works around the tun");
+assert.deepEqual(asked, ["127.0.0.1"], "the front looked up once, its IPv4 address the way's");
+assert.equal(back, 1, "the way taken back after");
+assert.ok(froms.length >= 1 && froms.every((f) => f.addr === UPLINK), "each of the check's connections from the uplink's address");
+await new Promise((r) => setTimeout(r, 100));
+assert.ok(froms.every((f) => f.closed), "the check's own sockets, closed after");
+asked.length = 0;
+assert.equal((await relayVerdict(byName)).tone, "ok");
+assert.deepEqual([asked.length, back], [1, 2], "Settings' check too, once for the check inside it");
+await assert.rejects(relayCheck({ ...byName, server: { ...byName.server, port: 1 } }));
+assert.equal(back, 3, "taken back after a failed check too");
+// its first word at once, before the way's found
+setAroundTun(() => true, () => new Promise((r) => setTimeout(() => r(null), 300)));
+const early = [];
+const slow = relayTest(byName, (r) => early.push(r.title));
+assert.deepEqual(early, ["Checking your relay…"], "said at once");
+assert.equal((await slow).tone, "ok");
+// it can't get around now (held, or a route that couldn't be added): through the tun, as before
+for (const way of [async () => null, async () => Promise.reject(new Error("route: writing to routing socket: File exists"))]) {
+  setAroundTun(() => true, way);
+  froms.length = 0;
+  await relayCheck(byName);
+  assert.ok(froms.every((f) => f.addr === "127.0.0.1"), "not bound");
+}
+// no tun (proxy only, a phone, which keeps its own app out of its VPN): as any call, nothing looked up
+setAroundTun(() => (up = false), around);
+asked.length = 0;
+await relayCheck(byName);
+assert.equal(asked.length, 0, "no tun: no way around asked for");
+setAroundTun(() => true, around);
+await relayCheck(conn);
+assert.equal(asked.length, 0, "a front given by its address (pinned) is dialed as it is");
+setAroundTun(() => false, async () => null);
+
 conn.relay = { ...conn.relay, key: "wrong-key-0123456789abcdef" };
 assert.deepEqual(await relayVerdict(conn), { tone: "error", text: relayProblem("relay: unauthorized") }, "a wrong key: which one to fix");
 const bad = await viaHttpProxy("POST", "http://origin.example/echo", "x");

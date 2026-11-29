@@ -83,8 +83,10 @@ const MARK = (() => {
 const ZERO_WIDTH = new RegExp(String.raw`\x1b\[[0-9;]*m|\x1b\]8;;[^\x1b]*\x1b\\|` + MARK, "gu");
 const COLUMN = new RegExp(String.raw`\x1b\[[0-9;]*m|\x1b\]8;;[^\x1b]*\x1b\\|[\u{1F1E6}-\u{1F1FF}]{2}|${MARK}|.`, "gsu");
 
-// visible width: ANSI codes and combining marks take no space; flags and emoji take 2 columns
-export const vw = (s: string) => [...s.replace(ZERO_WIDTH, "").replace(/[\u{1F1E6}-\u{1F1FF}]{2}|[\u{1F300}-\u{1FAFF}]/gu, "xx")].length;
+// visible width: ANSI codes and combining marks take no space; flags and emoji take 2 columns, those below U+1F300 too
+// that show as emoji by default (Unicode's Emoji_Presentation: ⚡, ✅, ⭐…), listed, as a \p{…} may not be there (MARK)
+const WIDE = /[\u{1F1E6}-\u{1F1FF}]{2}|[\u{1F300}-\u{1FAFF}⌚⌛⏩-⏬⏰⏳◽◾☔☕♈-♓♿⚓⚡⚪⚫⚽⚾⛄⛅⛎⛔⛪⛲⛳⛵⛺⛽✅✊✋✨❌❎❓-❕❗➕-➗➰➿⬛⬜⭐⭕]/gu;
+export const vw = (s: string) => [...s.replace(ZERO_WIDTH, "").replace(WIDE, "xx")].length;
 
 /** s cut to n visible columns with a trailing …, keeping its colors. */
 export function fit(s: string, n: number): string {
@@ -193,14 +195,19 @@ export function grid(titles: string[], rows: (string[] | null)[], { caption = ""
 
 // Raman Fox: links and update checks go to its own repo, never to Foxhole's
 export const REPO_URL = "https://github.com/RAMANOW/Ramanfox";
+export const CHANNEL_URL = "https://t.me/FoxKnocks"; // Foxhole's Telegram channel: its news and new versions
 // OSC 8 makes the text a link in terminals that support it; clicks we receive ourselves are handled by linkAt()
-export const repoLink = `\x1b]8;;${REPO_URL}\x1b\\${REPO_URL}\x1b]8;;\x1b\\`;
+/** `text` as a link to `url` (an address with no control character in it: it's written into the terminal as it is). */
+export const linked = (url: string, text = url) => (/[\x00-\x1f\x7f]/.test(url) ? text : `\x1b]8;;${url}\x1b\\${text}\x1b]8;;\x1b\\`);
+export const repoLink = linked(REPO_URL);
+export const channelLink = linked(CHANNEL_URL);
+const LINK = /\x1b\]8;;([^\x1b]*)\x1b\\(.*?)\x1b\]8;;\x1b\\/g;
 
-let link: { y: number; x: number } | null = null; // where draw() last put the repo link
+let links: { y: number; x: number; w: number; url: string }[] = []; // where draw() last put the links
 
-/** True if the 0-based screen cell (x, y) is on the repo link drawn last. */
+/** The link the 0-based screen cell (x, y) is on, as drawn last, if any. */
 export const linkAt = (x: number, y: number) =>
-  !!link && y === link.y && x >= link.x && x < link.x + REPO_URL.length;
+  links.find((l) => y === l.y && x >= l.x && x < l.x + l.w)?.url ?? null;
 
 /** Opens a URL in the default browser. */
 export const openUrl = (url: string) =>
@@ -256,8 +263,7 @@ export function draw(lines: string[]): { top: number; left: number } {
   const left = " ".repeat(Math.max(0, Math.floor((cols - Math.max(...lines.map(vw))) / 2)));
   const top = Math.max(0, Math.floor((rows - lines.length) / 2));
   const screen = [...Array<string>(top).fill(""), ...lines.map((l) => left + l)].slice(0, rows);
-  const i = screen.findIndex((l) => l.includes(REPO_URL));
-  link = i < 0 ? null : { y: i, x: vw(screen[i].slice(0, screen[i].indexOf("\x1b]8;;"))) };
+  links = screen.flatMap((l, y) => [...l.matchAll(LINK)].map((m) => ({ y, x: vw(l.slice(0, m.index)), w: vw(m[2]), url: m[1] })));
   process.stdout.write("\x1b[H" + screen.map((l) => paint(l, cols)).join("\n") + "\x1b[J");
   return { top, left: left.length };
 }

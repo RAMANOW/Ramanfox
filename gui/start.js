@@ -4,12 +4,13 @@
 // app's own data (the app may be running) isn't touched.
 import { app } from "electron";
 import { join } from "node:path";
-import { openSignIn } from "./signinwindow.js";
+import { openSignIn, signInWords } from "./signinwindow.js";
 import { loadSettings } from "./dist/settings.js";
+import { motionView, systemWas } from "./dist/motion.js";
 import { useFastlyFallback } from "./dist/dns.js";
 import { useRelay } from "./dist/guardian.js";
 import { loadRelay } from "./dist/httprelay.js";
-import "./renderer/fa.js"; // foxholeWords, for the window's title
+import "./renderer/fa.js"; // foxholeWords, for the window's words
 import "./renderer/ru.js";
 
 if (!process.argv.includes("--sign-in")) await import("./main.js");
@@ -24,7 +25,9 @@ else {
   app.on("window-all-closed", () => {}); // it quits once the window's closed and what it handed over looked at (closed, below)
   void app.whenReady().then(() => {
     openSignIn({
-      title: foxholeWords(settings.lang)`Sign in to your Mozilla account`,
+      words: signInWords(foxholeWords(settings.lang)),
+      rtl: settings.lang === "fa",
+      calm: motionView(settings.motion, systemWas(settings.motion)).reduced,
       done: (account) => ((said = true), process.stdout.write(`${JSON.stringify(account)}\n`, () => app.quit())),
       closed: () => said || app.quit(), // closed first: the foxhole sees it end with nothing said
     });

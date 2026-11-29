@@ -1,8 +1,9 @@
 // node offline.test.mjs: no internet in the window (controller.js). Signing in offline: the sign-in screen says so
 // (auth.net) and signs in by itself once it's back. Connect offline: it waits (state().offline), Try again looks at
 // once (tries, cut off or offline), and once the internet's back it connects by itself, as it was asked (`again`);
-// Cancel, Disconnect and Connect anyway end the wait. The network is Iran's own sites and the world's, sent to a door
-// here that opens or to port 1 (refused); Mozilla's account server and the server list are stand-ins.
+// Cancel, Disconnect and Connect anyway end the wait. The network is a country's own sites (none picked: Iran's and
+// Russia's) and the world's, sent to a door here that opens or to port 1 (refused); Mozilla's account server and the
+// server list are stand-ins.
 import assert from "node:assert/strict";
 import { mkdtempSync } from "node:fs";
 import https from "node:https";
@@ -22,9 +23,9 @@ const until = async (ok, ms = 5000) => {
 const door = net.createServer((sock) => sock.destroy());
 await new Promise((r) => door.listen(0, "127.0.0.1", r));
 const realConnect = net.connect;
-let iranUp = false, worldUp = false;
+let homeUp = false, worldUp = false;
 net.connect = (o, ...rest) => {
-  const up = typeof o !== "object" ? null : /digikala|aparat/.test(o.host) ? iranUp : /cloudflare|microsoft/.test(o.host) ? worldUp : null;
+  const up = typeof o !== "object" ? null : /digikala|aparat|^ya\.ru$|^vk\.com$/.test(o.host) ? homeUp : /cloudflare|microsoft/.test(o.host) ? worldUp : null;
   if (up === null) return realConnect(o, ...rest);
   const { lookup: _, ...to } = o;
   return realConnect({ ...to, host: "127.0.0.1", port: up ? door.address().port : 1 }, ...rest);
@@ -55,15 +56,15 @@ const c = new Controller({ copy: () => {}, updates: { state: () => ({}), on() {}
 c.signedIn({ uid: "u1", email: "me@example.com", sessionToken: "a".repeat(64) });
 assert.ok(await until(() => c.state().auth.stage === "offline"), "the sign-in can't reach Mozilla");
 assert.equal(c.state().auth.net, "offline", "and says it's the internet");
-iranUp = true;
-assert.ok(await until(() => c.state().auth.net === "cut"), "Iran's sites only: cut off, as the looks find it");
+homeUp = true;
+assert.ok(await until(() => c.state().auth.net === "cut"), "the country's own sites only: cut off, as the looks find it");
 worldUp = true;
 assert.ok(await until(() => c.state().auth.stage === "ready"), "signed in by itself once it's back, not 20 s later");
 await c.reloadList();
-assert.deepEqual(c.state().countries.map((x) => x.code), ["DE"]);
+assert.deepEqual(c.state().countries.map((x) => x.code), ["FASTEST", "DE"], "\"Fastest here\", then the countries");
 
 // ── Connect offline: it waits, and connects by itself once the internet's back ────────────────────────────────────
-[iranUp, worldUp] = [false, false];
+[homeUp, worldUp] = [false, false];
 let asked = 0;
 const again = () => void asked++; // the connect asked once more (pick's, the phone's)
 await c.connect("DE", { again });
@@ -74,7 +75,7 @@ assert.equal(s.active, null);
 assert.equal(s.message, null, "the dialog says it, not a toast");
 await c.retryOffline();
 assert.equal(c.state().offline.tries, 1, "Try again: still offline");
-iranUp = true;
+homeUp = true;
 await c.retryOffline();
 assert.deepEqual([c.state().offline.why, c.state().offline.tries], ["cut", 2], "Try again: cut off now");
 assert.equal(asked, 0);

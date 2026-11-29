@@ -9,22 +9,27 @@ import { FIREFOX, authFor, loadAccounts, peekFirefox, saveAccounts, withFirefox,
 import { desktopApp, signInWindow } from "./fxalogin.js";
 import { deviceLogin } from "./devicelogin.js";
 import { Connection, findCountry } from "./connection.js";
+import { ServerCheck, FASTEST_CODE } from "./servercheck.js";
 import { fetchEntitlement, useRelay, GuardianBlocked } from "./guardian.js";
 import { loadRelay } from "./httprelay.js";
 import { startProxy } from "./proxy.js";
+import { setCounting } from "./traffic.js";
 import { firewallHint, lanIp } from "./netinfo.js";
 import { useSplit, splitSummary, type Split } from "./split.js";
+import { useBlocker, blockerOf, refreshBlocker } from "./blocker.js";
+import { useYoutube } from "./youtube.js";
 import { runGlobal, directPriv, isPrivileged, dialHost, staleCleanupScript, parseDefaultRoute } from "./global.js";
-import { loadSettings, proxyHost, loginFor } from "./settings.js";
+import { loadSettings, proxyHost, loginFor, type Settings } from "./settings.js";
 import { restoreWindows, serveElevated, HELPER_CMD } from "./global-win32.js";
 import { planMacRestore, parseRouteGet } from "./global-darwin.js";
 import { freePort } from "./restore.js";
 import { Tui } from "./tui.js";
-import { envLines } from "./catrust.js";
+import { envLines, caTrusted } from "./catrust.js";
 import { loadCa } from "./mitm.js";
 import { useFastlyFallback } from "./dns.js";
 import { checkUpdate, updateNotice, versionLines } from "./update.js";
 import { hot, refreshHot } from "./hot.js";
+import { TERMINAL, postUp, refreshNews } from "./news.js";
 import { startTokenReceiver, loadSavedToken, saveToken, forgetToken, tokenFile, tokenTtl, tokenProblem } from "./tokenserver.js";
 import { bold, dim, green, red, yellow, cyan, under, code, flag, countryName, gb, shortDate, box, vw, centerIn, copyText, openUrl } from "./ui.js";
 
@@ -539,6 +544,22 @@ async function fromDevice(): Promise<boolean> {
   }
 }
 
+/**
+ * `--country`'s location: its code, or "fastest" (the apps' "Fastest here"): the quickest of them that answers on this
+ * network, looked at now (servercheck.ts). None answering, that's said, and it ends.
+ */
+async function pickCountry(code: string): Promise<Awaited<ReturnType<typeof findCountry>>> {
+  if (code.toUpperCase() !== FASTEST_CODE) return findCountry(code);
+  console.error(dim("finding the quickest location here…"));
+  const pick = await new ServerCheck(() => {}).quickest(await fetchServerList());
+  if (!pick) {
+    console.error(red("none of Firefox VPN's locations answer on this network") + dim(" · a relay gets through: run foxhole, then s for Settings → VPN relay"));
+    process.exit(1);
+  }
+  console.error(dim(`the quickest here: ${countryName(pick.code, pick.name)}`));
+  return pick;
+}
+
 async function cmdProxy() {
   const portArg = arg("port");
   if (portArg !== undefined && !(/^\d+$/.test(portArg) && Number(portArg) >= 1 && Number(portArg) <= 65535)) {
@@ -548,7 +569,7 @@ async function cmdProxy() {
   const auth = await ensureAuth();
   const conn = new Connection(auth);
   const code = arg("country");
-  const country = code ? await findCountry(code) : null;
+  const country = code ? await pickCountry(code) : null;
   if (code && !country) {
     console.error(red(`Unknown country code: ${code}`));
     process.exit(1);
@@ -558,6 +579,7 @@ async function cmdProxy() {
   const where = country ? `${flag(country.code)} ${countryName(country.code, country.name)}` : "recommended";
   const settings = loadSettings();
   useSplit(() => settings.split); // the rules set in the TUI's Split tunneling popup
+  useShield(settings);
   const host = arg("host") ?? proxyHost(settings);
   const port = Number(arg("port") ?? settings.port);
   const handle = await startProxy(conn, host, port, (address) => loginFor(settings, address));
@@ -606,7 +628,7 @@ async function cmdGlobal() {
   }
   const conn = new Connection(await ensureAuth());
   const code = arg("country");
-  const country = code ? await findCountry(code) : null;
+  const country = code ? await pickCountry(code) : null;
   if (code && !country) {
     console.error(red(`Unknown country code: ${code}`));
     process.exit(1);
@@ -615,6 +637,7 @@ async function cmdGlobal() {
   await notice();
   const settings = loadSettings();
   useSplit(() => settings.split); // the rules set in the TUI's Split tunneling popup
+  useShield(settings);
   splitNote(settings.split);
   try {
     await runGlobal(conn, {
@@ -626,6 +649,15 @@ async function cmdGlobal() {
   } catch (err) {
     handleAuthError(err);
   }
+}
+
+/** Shield's lists as set in foxhole's Settings: used, and got now and every 6 hours (through the VPN once it's up). */
+function useShield(settings: Settings): void {
+  useBlocker(() => blockerOf(settings.blocker));
+  void refreshBlocker();
+  setInterval(() => void refreshBlocker(), 6 * 3600_000).unref();
+  // YouTube's ads, where this computer trusts foxhole's certificate (checked once)
+  void caTrusted().then((ok) => useYoutube(() => !!blockerOf(settings.blocker).youtube, () => ok), () => {});
 }
 
 /** Says when split tunneling sends some sites another way, so the CLI's routing isn't a surprise. */
@@ -686,6 +718,7 @@ ${bold("Commands:")}
   login                Sign in to the Firefox browser (its VPN needs it)
   proxy [--country XX] [--port N] [--host H]
                        Run a local SOCKS5 + HTTP proxy through the VPN
+                       (--country fastest: the quickest that answers on this network)
   global [--country XX] [--force]
                        Route ALL system traffic through the VPN
                        (${WIN ? "Administrator" : "asks for your password once, for the network helper"})
@@ -708,12 +741,18 @@ ${bold("Environment:")}
   FOXHOLE_ACCESS_TOKEN   Use this VPN access token instead of the saved one (~/.config/foxhole-vpn/token)
 `;
 
-/** After a quick command, print the yellow update notice if a newer version is out, and the hot config's notice. */
+/**
+ * After a quick command, print the yellow update notice if a newer version is out, the hot config's notice, and that
+ * there's a post of Foxhole's news to read (news.ts: the last feed a long-running command got; the TUI's e reads it).
+ */
 async function notice() {
   await checkUpdate();
   if (updateNotice()) console.error("\n" + versionLines().join("\n"));
   const news = hot()?.notice;
   if (news) console.error("\n" + yellow(news));
+  const post = postUp(TERMINAL);
+  // each part colored on its own: an inner style's reset would end an outer one
+  if (post) console.error("\n" + [`news: ${post.title.replace(/[\x00-\x1f\x7f-\x9f]/g, "")} · run `, bold("foxhole"), " and press ", bold("e"), " to read it"].map(yellow).join(""));
 }
 
 async function main() {
@@ -726,13 +765,14 @@ async function main() {
   }
   checkUpdate(); // fire while the command runs; shown afterwards
   useRelay(loadRelay(loadSettings())); // where vpn.mozilla.org is blocked, relay Guardian's control calls (httprelay.ts)
+  setCounting(loadSettings().countSites !== false); // Data's "Usage monitor", unless it's off for good
   const cmd = process.argv.slice(2).find((a) => a !== "--verbose") ?? "tui"; // --verbose can go anywhere
   if (cmd === "-v" || cmd === "--version" || cmd === "version") {
     await checkUpdate();
     console.log(versionLines().join("\n"));
     return;
   }
-  if (["tui", "up", "proxy", "global"].includes(cmd)) void refreshHot(); // the network's newest fixes (hot.ts): a quick command would wait for it
+  if (["tui", "up", "proxy", "global"].includes(cmd)) void refreshHot(), void refreshNews(); // the network's newest fixes (hot.ts) and Foxhole's news (news.ts): a quick command would wait for them
   switch (cmd) {
     // Long-running commands show the update notice themselves.
     case "tui":

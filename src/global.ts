@@ -6,6 +6,7 @@ import tls from "node:tls";
 import type { Duplex } from "node:stream";
 import type { IncomingMessage } from "node:http";
 import { promisify } from "node:util";
+import { gunzip } from "node:zlib";
 import { lookup } from "node:dns/promises";
 import {
   readFileSync, writeFileSync, rmSync,
@@ -15,7 +16,7 @@ import { createHash } from "node:crypto";
 import { join, dirname, basename } from "node:path";
 import { tmpdir } from "node:os";
 import type { Connection } from "./connection.js";
-import { startProxy, checkVpn, setDirectFrom, holdDirect, directReady, setPinDirect, type ProxyLogin } from "./proxy.js";
+import { startProxy, checkVpn, setDirectFrom, holdDirect, directReady, setPinDirect, setLendDirect, type ProxyLogin } from "./proxy.js";
 import { startDnsForwarder, DOH_HOST, type DnsForwarder } from "./dns.js";
 import { GUARDIAN_HOST, pinGuardian } from "./guardian.js";
 import { publicIp, ipv4Of } from "./netinfo.js";
@@ -24,6 +25,7 @@ import { DarwinRouting, macOtherVpn } from "./global-darwin.js";
 import { WindowsRouting, isWindowsAdmin, uacPriv } from "./global-win32.js";
 import { logStream } from "./log.js";
 import { userHome } from "./profile.js";
+import { onBlockerChange } from "./blocker.js";
 
 const exec = promisify(execFile);
 
@@ -275,13 +277,13 @@ export interface DownloadVia {
 export type Tunnel = (host: string, port: number) => Promise<Duplex>;
 
 /** GETs `url` over https through `proxy`'s HTTP CONNECT, or a tunnel it opens, when given; resolves with the response, redirects not followed. */
-export function httpsGet(url: string, proxy?: DownloadVia["proxy"] | Tunnel, headers: Record<string, string> = {}): Promise<IncomingMessage> {
+export function httpsGet(url: string, proxy?: DownloadVia["proxy"] | Tunnel, headers: Record<string, string> = {}, signal?: AbortSignal): Promise<IncomingMessage> {
   return new Promise((resolve, reject) => {
     const u = new URL(url);
     const request = (socket?: Duplex) => {
       // No `agent` option: with one (even `false`), Node ignores createConnection and dials directly. Without
       // an agent it can't tell https's port either, so say it, or the Host header gets ":80" (a redirect loop).
-      const opts = { defaultPort: 443, headers, ...(socket && { createConnection: () => tls.connect({ socket, servername: u.hostname }) }) };
+      const opts = { defaultPort: 443, headers, ...(signal && { signal }), ...(socket && { createConnection: () => tls.connect({ socket, servername: u.hostname }) }) };
       const req = https.get(u, opts, resolve);
       // idle 30 s (60 if a write came last: Node lets that lapse pass): a stalled download fails. req.setTimeout:
       // the `timeout` option isn't set on a socket createConnection gives
@@ -289,7 +291,7 @@ export function httpsGet(url: string, proxy?: DownloadVia["proxy"] | Tunnel, hea
     };
     if (!proxy) return request();
     if (typeof proxy === "function") return void proxy(u.hostname, Number(u.port || 443)).then(request, reject);
-    const tunnel = http.request({ host: proxy.host, port: proxy.port, method: "CONNECT", path: `${u.hostname}:${u.port || 443}`, timeout: 30_000 });
+    const tunnel = http.request({ host: proxy.host, port: proxy.port, method: "CONNECT", path: `${u.hostname}:${u.port || 443}`, timeout: 30_000, ...(signal && { signal }) });
     tunnel.on("connect", (res, socket) => {
       if (res.statusCode === 200) return request(socket);
       socket.destroy();
@@ -299,24 +301,41 @@ export function httpsGet(url: string, proxy?: DownloadVia["proxy"] | Tunnel, hea
   });
 }
 
-/** GETs `url` into memory (through `proxy`'s CONNECT when given), following redirects. */
-export async function download(url: string, proxy?: DownloadVia["proxy"], onData: (got: number, total: number) => void = () => {}, hops = 5): Promise<Buffer> {
-  const res = await httpsGet(url, proxy);
+/**
+ * GETs `url` into memory (through `proxy`'s CONNECT when given), following redirects; gzipped on the way where the
+ * server will (lists: a third of the data). `limit.max`: an answer of more bytes than that, as sent or unpacked, is
+ * refused as it comes (a small file's server can't fill the memory); `limit.signal` ends it (the caller's deadline:
+ * the 30 s here are between two pieces, and a server sending a byte now and then never runs into them). An answer
+ * that isn't the file fails with its HTTP `status` on the error.
+ */
+export async function download(url: string, proxy?: DownloadVia["proxy"], onData: (got: number, total: number) => void = () => {}, hops = 5, limit: { max?: number; signal?: AbortSignal } = {}): Promise<Buffer> {
+  const res = await httpsGet(url, proxy, { "accept-encoding": "gzip" }, limit.signal);
   const { statusCode = 0, headers } = res;
   if (statusCode >= 300 && statusCode < 400 && headers.location && hops > 0) {
     res.resume();
-    return download(new URL(headers.location, url).href, proxy, onData, hops - 1);
+    return download(new URL(headers.location, url).href, proxy, onData, hops - 1, limit);
   }
   if (statusCode !== 200) {
     res.resume();
-    throw new Error(`HTTP ${statusCode}`);
+    throw Object.assign(new Error(`HTTP ${statusCode}`), { status: statusCode });
   }
+  const max = limit.max ?? Infinity;
   const total = Number(headers["content-length"]) || 0;
   const chunks: Buffer[] = [];
   let got = 0;
   return new Promise((resolve, reject) => {
-    res.on("data", (c: Buffer) => (chunks.push(c), onData((got += c.length), total)));
-    res.on("end", () => resolve(Buffer.concat(chunks)));
+    const tooBig = () => new Error(`more than ${max} bytes`);
+    if (total > max) return void (res.destroy(), reject(tooBig()));
+    res.on("data", (c: Buffer) => {
+      if ((got += c.length) > max) return void (res.destroy(), reject(tooBig()));
+      chunks.push(c);
+      onData(got, total);
+    });
+    res.on("end", () => {
+      const body = Buffer.concat(chunks);
+      if (headers["content-encoding"] !== "gzip") return resolve(body);
+      gunzip(body, Number.isFinite(max) ? { maxOutputLength: max } : {}, (err, out) => (err ? reject(err) : resolve(out)));
+    });
     res.on("error", reject);
   });
 }
@@ -328,7 +347,7 @@ async function fetchZip(url: string, via: DownloadVia, sha256?: string): Promise
   let shown = "";
   const mb = (n: number) => (n / 1e6).toFixed(1);
   const progress = (got: number, total: number) => {
-    const msg = `downloading ${name} (once)… ${mb(got)}${total ? ` of ${mb(total)}` : ""} MB`;
+    const msg = total ? `downloading ${name} (once)… ${mb(got)} of ${mb(total)} MB` : `downloading ${name} (once)… ${mb(got)} MB`;
     if (msg !== shown) via.say?.((shown = msg));
   };
   let body: Buffer | undefined;
@@ -433,11 +452,7 @@ export async function ensureTun2socks(via: DownloadVia = {}): Promise<string> {
     });
     return join(home, "go/bin/tun2socks");
   } catch (err) {
-    throw new Error(
-      "Could not obtain tun2socks. Download it from " +
-        "https://github.com/xjasonlyu/tun2socks/releases and put it on your PATH " +
-        `or at ${cache}  (${(err as Error).message})`,
-    );
+    throw new Error(`Could not obtain tun2socks. Download it from https://github.com/xjasonlyu/tun2socks/releases and put it on your PATH or at ${cache} (${(err as Error).message})`);
   }
 }
 
@@ -657,7 +672,10 @@ export class GlobalSession {
       const res = await this.#mac.start((code, signal) => this.#exitCb?.(code ?? signal));
       // relay mode's direct connections (what the relay can't carry) get routed around the tun first, by address
       const mac = this.#mac;
-      if (mac instanceof DarwinRouting) setPinDirect((ip) => mac.pin(ip));
+      if (mac instanceof DarwinRouting) {
+        setPinDirect((ip) => mac.pin(ip));
+        setLendDirect((ip) => mac.lend(ip)); // a relay check's way around the tunnel, for its while
+      }
       await this.#direct();
       this.#arm(this.#mac as Rerouter<unknown>);
       return res;
@@ -879,6 +897,12 @@ export class GlobalSession {
     if (this.#mac instanceof DarwinRouting) this.#mac.splitChanged();
   }
 
+  /** Shield changed: macOS's DNS relay is told; Windows forgets the answers it has (on Linux the forwarder reads it live). */
+  blockerChanged(): void {
+    if (this.#mac instanceof DarwinRouting) this.#mac.blockerChanged();
+    else if (IS_WIN) void exec("ipconfig", ["/flushdns"], { windowsHide: true }).catch(() => {});
+  }
+
   /** The public exit IP (confirms the tunnel works), or null if unreachable: whole-system mode doesn't stay on then. `plain`: over HTTP (relay mode). */
   async verifyExitIp(plain = false): Promise<string | null> {
     // retries: right after start, tun2socks may not be reading the tun yet; then Cloudflare's trace, for ipify being down
@@ -892,7 +916,8 @@ export class GlobalSession {
     if (this.#watchTimer) clearTimeout(this.#watchTimer);
     await this.#tick; // a re-pin in flight would add routes after the teardown below
     holdDirect(); // until the routes are gone: a direct site dialed now would loop through the tun
-    if (this.#mac) return void (await this.#mac.stop(), setDirectFrom(null), setPinDirect(null));
+    // no relay check's route lent from now: one in flight is taken back with the rest
+    if (this.#mac) return void (setLendDirect(null), await this.#mac.stop(), setDirectFrom(null), setPinDirect(null));
     if (this.#udpBlocked)
       await this.#o.priv.run(["iptables", "-D", ...QUIC_REJECT], true);
     for (const cidr of this.#addedPrivate) await this.#o.priv.run(["ip", "route", "del", cidr], true);
@@ -999,6 +1024,7 @@ export async function runGlobal(conn: Connection, opts: GlobalOptions): Promise<
     console.error(red(`tun2socks exited (${code}) — traffic is not being tunnelled.`));
   });
   session.onNetworkChange((event, detail) => console.log(event === "lost" ? yellow(`  ${detail}`) : green(`  rerouted ${detail}`)));
+  onBlockerChange((written) => written && session.blockerChanged()); // a list got: macOS's DNS relay reads it
 
   const cleanup = async () => {
     await session.stop();

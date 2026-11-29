@@ -12,9 +12,10 @@ import type { Connection } from "./connection.js";
 import type { Server } from "./serverlist.js";
 import { nameOf } from "./dns.js";
 import { route } from "./split.js";
+import { blocked } from "./blocker.js";
 import { count } from "./traffic.js";
 import { log } from "./log.js";
-import { dialFirst } from "./guardian.js";
+import { dialFirst, passRefused } from "./guardian.js";
 
 // ── Wire formats ────────────────────────────────────────────────────────────────────────────────────────────────
 
@@ -182,8 +183,13 @@ function vpnFlow(conn: Conn, host: string, port: number, back: (data: Buffer) =>
       stream?.write(capsule(data));
     },
   };
-  void (async () => {
-    await Promise.resolve(); // the caller has its flow before this can close it
+  const failed = (err: Error) => {
+    log(`udp: can't open ${host}:${port} through the VPN: ${err.message}`);
+    flow.close();
+  };
+  // Its stream, on the pass in hand. `again`: once more on a new one if the VPN's server refuses that (passRefused), its
+  // datagrams still queued, so the flow that found it out goes through too, not only the next.
+  const open = async (again: boolean): Promise<void> => {
     const server = conn.server;
     if (!server) return flow.close();
     const ready = sessionTo(server);
@@ -202,9 +208,19 @@ function vpnFlow(conn: Conn, host: string, port: number, back: (data: Buffer) =>
       },
       { endStream: false },
     ));
-    s.on("error", () => flow.close()).on("close", () => flow.close());
+    const mine = () => stream === s; // not one whose pass was refused, left for one on a new pass
+    s.on("error", () => mine() && flow.close()).on("close", () => mine() && flow.close());
     s.once("response", (headers) => {
       if (headers[":status"] !== 200) {
+        const why = headers["x-fastly-proxy-auth-failed"];
+        if (why) {
+          passRefused(pass.token, String(why));
+          if (again) {
+            stream = null;
+            s.close();
+            return void open(false).catch(failed);
+          }
+        }
         if (/destination_ip_prohibited/.test(String(headers["proxy-status"] ?? ""))) {
           if ((refused.get(port) ?? 0) <= Date.now()) log(`udp: the VPN refuses port ${port} (${host})`);
           refused.set(port, Date.now() + REFUSED_MS);
@@ -216,15 +232,17 @@ function vpnFlow(conn: Conn, host: string, port: number, back: (data: Buffer) =>
     });
     let buf = Buffer.alloc(0);
     s.on("data", (chunk: Buffer) => {
+      if (!mine()) return; // a refusal's body
       flow.at = Date.now();
       const { payloads, rest } = takeCapsules(buf.length ? Buffer.concat([buf, chunk]) : chunk);
       buf = Buffer.from(rest);
       for (const p of payloads) count(site, "vpn", p.length), back(p);
     });
-  })().catch((err) => {
-    log(`udp: can't open ${host}:${port} through the VPN: ${(err as Error).message}`);
-    flow.close();
-  });
+  };
+  // the caller has its flow before this can close it
+  void Promise.resolve()
+    .then(() => open(true))
+    .catch(failed);
   return flow;
 }
 
@@ -277,6 +295,7 @@ export async function udpAssociate(client: net.Socket, conn: Conn, pastTun: Past
     if (flows.size >= MAX_FLOWS && !flow) return;
     const ip = net.isIP(d.host) ? d.host : undefined;
     const name = ip ? nameOf(ip) : d.host;
+    if (blocked(name, ip)) return; // Shield: dropped (QUIC's browser then asks over TCP, refused there too)
     const via = route(name, ip);
     if (via === "direct") {
       let how: ReturnType<PastTun> | null = null; // asked once: on macOS it routes the address around the tun

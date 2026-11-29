@@ -5,39 +5,44 @@ import { dirname, join } from "node:path";
 import { hostname } from "node:os";
 import { userHome, findAccount } from "./profile.js";
 import { fetchServerList, type Country } from "./serverlist.js";
-import { Connection, RELAY_CODE } from "./connection.js";
+import { Connection, RELAY_CODE, CONNECT_LIMIT_MS, timeUp, unlessStopped } from "./connection.js";
 import { GuardianError, GuardianBlocked, GUARDIAN_HOST, useRelay } from "./guardian.js";
 import { network, publicIp, lanIp, firewallHint, WIFI_HIDDEN } from "./netinfo.js";
 import { loadSettings, saveSettings, proxyHost, validPort, loginFor, telegramLink, onJoin, withHidden, type Settings } from "./settings.js";
+import { motionView, systemWas } from "./motion.js";
 import { qrLines } from "./qr.js";
 import { SHARE_PORT, serveShare, shareData, shareLink, parseShared, sharedWhat, importPlan, type ShareServer } from "./share.js";
-import { traffic, runsOut, sizeOf } from "./traffic.js";
-import { knownBlocked, sanctioned, verdictOf, verdictText, tryText, wantOf } from "./smart.js";
+import { traffic, runsOut, sizeOf, setCounting, forget as forgetTraffic } from "./traffic.js";
+import { knownBlocked, sanctioned, verdictOf, verdictText, tryText, wantOf, type Country as SmartCountry } from "./smart.js";
 import { forgetToken } from "./tokenserver.js";
 import { AlreadySignedIn, FIREFOX, LOW_DATA, authFor, loadAccounts, peekFirefox, saveAccounts, signOut, takeSent, withFirefox, withOwn, withSent, without, type Accounts } from "./accounts.js";
 import { desktopApp, signInWindow, type FxaLogin } from "./fxalogin.js";
 import { deviceLines, deviceName, waitProblem } from "./devicelogin.js";
 import { fetchUsage, type Usage } from "./guardian.js";
-import { startProxy, onProxyWarning, checkSite, checkVpn, netState, onNetState, reach, watchReach, NET_CUT, type ProxyHandle, type Reach } from "./proxy.js";
+import { startProxy, onProxyWarning, onServerTrouble, checkSite, checkVpn, VpnCheckError, netState, onNetState, reach, watchReach, NET_CUT, type ProxyHandle, type Reach } from "./proxy.js";
+import { ServerCheck, sortLocations, FASTEST_CODE, type LocSort } from "./servercheck.js";
 import { startSmartDns, smartDnsHost, smartDnsProblem, type SmartDns } from "./smartdns.js";
 import { log, logLines, onLog } from "./log.js";
-import { useSplit, splitOn, splitSummary, parseRule, parseSite, appOf, wayOf, hits, recentSites, SMART, type Split, type Via } from "./split.js";
+import { useSplit, splitOn, splitSummary, parseRule, parseSite, appOf, wayOf, hits, recentSites, countryOf, withCountry, smartKey, type Split, type Via } from "./split.js";
+import { useBlocker, blockerOf, refreshBlocker, onBlockerChange, listState, LIST_IDS, type Blocker, type ListId } from "./blocker.js";
+import { useYoutube, onYoutubeNotice, forgetRefusers } from "./youtube.js";
 import { listApps } from "./apps.js";
 import { helperFor, helperInstalled, helperReady } from "./helper.js";
 import { GlobalSession, sudoPriv, adminPriv, isPrivileged, validateSudo, sudoUsesTouchId, touchIdSudo, ensureTun2socks, dialHost, otherVpn, type Priv } from "./global.js";
 import { hot, onHot } from "./hot.js";
+import { TERMINAL, onNews, postList, postSeen, postUp, type PostView } from "./news.js";
 import { checkUpdate, canUpdate, canDownload, downloadUpdate, runUpdate, restart, versionLines, latestVersion, fetchNotes, updateHint, UPDATE_COMMAND, VERSION, type Notes, type Block, type Span } from "./update.js";
 import { updateWays, wayName, triedText, type Way } from "./ways.js";
-import { bold, dim, under, italic, strike, green, red, yellow, cyan, lit, unlit, purple, litPurple, flag, EMOJI, emoji, countryName, gb, shortDate, vw, fit, box, grid, centerIn, draw, overlay, repoLink, REPO_URL, linkAt, openUrl, copyText } from "./ui.js";
+import { bold, dim, under, italic, strike, green, red, yellow, cyan, lit, unlit, purple, litPurple, flag, EMOJI, emoji, countryName, gb, shortDate, vw, fit, box, grid, centerIn, draw, overlay, repoLink, channelLink, REPO_URL, linkAt, linked, openUrl, copyText } from "./ui.js";
 import { fox, FOX_W, FOX_H, type Mood } from "./fox.js";
-import { loadRelay } from "./httprelay.js";
+import { loadRelay, type RelayConfig } from "./httprelay.js";
 import { newAuthKey } from "./relaysetup.js";
 import { RelayWizard, GRAPHICS, CELL_QUERY, cellSize, pictureAt, wrap } from "./relaywizard.js";
 import { relayCheck, relayTest, relayStats, onRelayNotice, onRelaySplit, type RelayReport } from "./relaymode.js";
 import { caTrusted, setCaTrust } from "./catrust.js";
 import { startGateway } from "./gateway.js";
 import { TV_PORT, findTvs, normalizeCode, sendToTv, waitForSignIn, type TvAccount, type TvRelay, type TvSignIn } from "./tvpair.js";
-import { SessionAuth, destroyToken } from "./auth.js";
+import { FxaError, SessionAuth, destroyToken } from "./auth.js";
 
 const ESC = "\x1b[";
 // alternate screen + hidden cursor + mouse reports (SGR): clicks and the wheel, see #mouse()
@@ -62,6 +67,8 @@ const flip = (v: Via): Via => (v === "vpn" ? "direct" : "vpn");
 const LEFT_W = 53;
 const TABLE_W = 44;
 const SIDE_W = LEFT_W + 4 + 1 + TABLE_W + 1;
+/** The Locations' sorts, in F's turn (servercheck.ts LocSort; the window's #loc-sort). */
+const SORTS: LocSort[] = ["free", "name", "speed"];
 
 /** Share Foxhole (Share settings, Import settings): hidden for now; true shows them again (the window's: app.js SHARE_FOXHOLE). */
 const SHARE_FOXHOLE: boolean = false;
@@ -75,7 +82,9 @@ const ALL_SETTINGS = [
   { key: "password", label: "Password" },
   { key: "telegram", label: "Use in Telegram" },
   { key: "smartDns", label: "Smart DNS for a TV or console" },
+  { key: "shield", label: "Shield" },
   { key: "tv", label: "Sign in a TV or phone" },
+  { key: "news", label: "News" },
   { key: "give", label: "Share settings" },
   { key: "take", label: "Import settings" },
   { key: "relaySetup", label: "Set up" }, // these last ones in the VPN relay box
@@ -94,6 +103,27 @@ const RELAY_AT = SETTINGS.findIndex((it) => it.key.startsWith("relay"));
 const RELAY_ROW: Country = { code: RELAY_CODE, name: "Relay", locked: false, available: true, servers: [] };
 /** Its row before one is set up, dimmed: Enter says what it is (#relayIntro), with the setup a key away. */
 const RELAY_SETUP: Country = { code: "RELAY-SETUP", name: "Relay", locked: false, available: false, servers: [] };
+/**
+ * "Fastest here", under the relay: whichever location answers here quickest, picked as it connects (servercheck.ts
+ * quickest), and again by itself if that one's blocked here later (#serverTrouble). The window's and the phone's too.
+ */
+const FASTEST_ROW: Country = { code: FASTEST_CODE, name: "Fastest here", locked: false, available: true, servers: [] };
+/** A connect to "Fastest here" whose pick is blocked here tries the next quickest, this many in all (controller.js's). */
+const FASTEST_TRIES = 3;
+/** What the status line offers on n (controller.js #message's act): a location that works here, the relay, or its setup. */
+type Offer = { kind: "connect"; code: string } | { kind: "relay" } | { kind: "setupRelay" };
+
+/** Shield's lists' names (blocker.ts), as the window has them. */
+const LIST_NAMES: Record<ListId, string> = {
+  malware: "Malware",
+  ads: "Ads and trackers",
+  social: "Social networks",
+  porn: "Porn",
+  gambling: "Gambling",
+  clickbait: "Clickbait and fake news",
+  vpns: "Other VPNs and proxies",
+  crypto: "Crypto miners",
+};
 
 /** A country's name with its flag in front, where the TUI shows flags (EMOJI). */
 const flagged = (code: string, name: string) => (EMOJI ? `${flag(code)} ${name}` : name);
@@ -151,36 +181,102 @@ const newsLines = (width: number): string[] => {
   return n ? wrap(n, width).slice(0, 3).map(yellow) : [];
 };
 
-/** A block of the update's notes (update.ts Block) as lines, set as GitHub set it (bold, italic, code, links), wrapped to `width`. */
+/**
+ * A block of words (update.ts Block: the update's notes, a post's) as lines, set as it's written (bold, italic, code;
+ * a link underlined, and a click on it opens it: #mouse), wrapped to `width`.
+ */
 function noteLines(b: Block, width: number): string[] {
   const set = (s: Span, w: string) => {
     if (s.s) w = strike(w); // before the colors: its marks go on letters, not on their codes
     if (s.code || b.kind === "pre") w = cyan(w);
     if (s.b || b.kind === "h") w = bold(w);
     if (s.i) w = italic(w);
-    return s.href ? under(w) : w;
+    return s.href ? linked(s.href, under(w)) : w;
   };
   const pad = " ".repeat(b.kind === "li" ? (b.depth - 1) * 2 : b.depth * 2);
   if (b.kind === "pre") return b.spans.map((s) => s.text).join("").split("\n").map((l) => `${pad}  ${set(b.spans[0], fit(l, width - pad.length - 2))}`);
-  // words, each set on its own (a style can't run across the line break); runs without a space between are one word
-  const words: string[] = [];
+  const lead = pad + (b.mark ? `${b.mark} ` : "");
+  const room = Math.max(8, width - vw(lead));
+  // words, each a run's letters or several runs' with no space between; one longer than a line (an address) goes on over the next
+  const words: [Span, string][][] = [];
   let glued = false;
   for (const s of b.spans) {
     s.text.split(" ").forEach((part, i) => {
-      const w = part && set(s, part);
-      if (i === 0 && glued && words.length) words[words.length - 1] += w;
-      else words.push(w);
+      if (!part) return;
+      if (i === 0 && glued && words.length) words[words.length - 1].push([s, part]);
+      else words.push([[s, part]]);
     });
     glued = !s.text.endsWith(" ");
   }
-  const lead = pad + (b.mark ? `${b.mark} ` : "");
+  const fitting = words.flatMap((word) => {
+    if (vw(word.map(([, text]) => text).join("")) <= room) return [word];
+    const parts: [Span, string][][] = [[]];
+    let w = 0;
+    for (const [s, text] of word) {
+      let run = "";
+      for (const ch of text) {
+        // (a mark that takes no room of its own stays with its letter)
+        if (w + vw(ch) > room) (run && parts[parts.length - 1].push([s, run]), parts.push([]), (run = ""), (w = 0));
+        run += ch;
+        w += vw(ch);
+      }
+      if (run) parts[parts.length - 1].push([s, run]);
+    }
+    return parts;
+  });
   const lines: string[] = [];
   let line = lead;
-  for (const w of words.filter(Boolean)) {
+  // each run set on its own: a style can't run across the line break
+  for (const w of fitting.filter((word) => word.length).map((word) => word.map(([s, text]) => set(s, text)).join(""))) {
     if (line.length > lead.length && vw(line) + 1 + vw(w) > width) (lines.push(line), (line = " ".repeat(vw(lead)) + w));
     else line += (line.length > lead.length ? " " : "") + w;
   }
   return [...(b.kind === "h" ? [""] : []), ...lines, line];
+}
+
+/** Words as a terminal may be given them: nothing in them that moves its cursor or sets its colors. */
+const printable = (s: string): string => s.replace(/[\x00-\x09\x0b-\x1f\x7f-\x9f]/g, "");
+/** The same on one line (a title, a button's words, an address). */
+const oneLine = (s: string): string => printable(s).replace(/\n/g, " ");
+/** Plain words as lines `width` wide. */
+const plainLines = (text: string, width: number): string[] => noteLines({ kind: "p", depth: 0, spans: [{ text }] }, width);
+/** A post's day (YYYY-MM-DD) as "Nov 28, 2026". */
+const postDay = (day: string): string => {
+  const [y, m, d] = day.split("-").map(Number);
+  return `${shortDate(new Date(y, m - 1, d))}, ${y}`;
+};
+const SITES = { youtube: "YouTube", aparat: "Aparat" };
+
+/**
+ * A post's words (news.ts PostView) as lines `width` wide: set as the update's notes are, an empty line between its
+ * paragraphs; a picture is what it's said to show (a terminal draws none), a video its site and address, to click or
+ * copy.
+ */
+export function postLines(v: PostView, width: number): string[] {
+  const out: string[] = [];
+  let before = "";
+  for (const b of v.blocks) {
+    const alt = oneLine(b.alt ?? "");
+    let lines: string[];
+    if (b.kind === "img") lines = alt ? plainLines(`[${alt}]`, width).map((l) => (b.href ? linked(b.href, dim(l)) : dim(l))) : [];
+    else if (b.kind === "video") lines = [...(alt ? plainLines(alt, width) : []), `${cyan("▶")} ${dim(`${b.site ? SITES[b.site] : "Video"}:`)} ${b.href ? linked(b.href, under(fit(oneLine(b.href), width - 12))) : ""}`];
+    else if (b.kind === "pre") lines = noteLines({ ...b, spans: b.spans.map((s) => ({ ...s, text: printable(s.text) })) }, width);
+    else {
+      // a line's end written in the words (two spaces, or a \) ends the line here too; an item's next lines under its words
+      const rows: Span[][] = [[]];
+      for (const s of b.spans)
+        printable(s.text).split("\n").forEach((part, i) => {
+          if (i) rows.push([]);
+          if (part) rows[rows.length - 1].push({ ...s, text: part });
+        });
+      lines = rows.flatMap((spans, i) => noteLines({ ...b, spans, ...(i > 0 && b.mark ? { mark: " ".repeat(b.mark.length) } : {}) }, width).slice(b.kind === "h" ? 1 : 0)); // less a heading's own empty line: the one below is it
+    }
+    if (!lines.length) continue;
+    if (out.length && !(b.kind === "li" && before === "li")) out.push("");
+    out.push(...lines);
+    before = b.kind;
+  }
+  return out;
 }
 
 export class Tui {
@@ -197,6 +293,8 @@ export class Tui {
   #dataSel = 0;
   #dataNote = "";
   #dataShowHidden = false; // the Data popup's "show hidden sites" switch: off each time it opens
+  #dataAsk = false; // c pressed: its question, turn off the usage monitor till Foxhole restarts or always
+  #countPaused = false; // Usage monitor, off till Foxhole restarts (settings' countSites: for good)
   #wizard: RelayWizard | null = null; // the relay's setup, over Settings
   #blocked = false; // the popup saying vpn.mozilla.org is blocked here, with the relay's setup a key away
   #blockedHost = GUARDIAN_HOST; // ...or another of Mozilla's (guardian.ts mozillaFetch): its account server, the server list
@@ -213,14 +311,24 @@ export class Tui {
   #proxyStale = false; // the running proxy still has the old address (changed during global mode)
   #proxyAt = ""; // the address the running proxy was started on
   #list: Country[] = []; // the server list's countries
-  #countries: Country[] = []; // the Locations shown: the relay first (RELAY_SETUP until one is set up), then #list
+  #servers = new ServerCheck(() => this.#renderSoon()); // which of their servers answer on this network (servercheck.ts)
+  #countries: Country[] = []; // the Locations shown: the relay first (RELAY_SETUP until one is set up), "Fastest here", then #list
   #sel = 0;
+  // the cursor put on the top by itself (no location picked before, or a sort just chosen): it stays on the top as the
+  // countries move (sorted by speed, as they're heard), till it's moved; else it stays on its country
+  #selTop = false;
   #proxy: ProxyHandle | null = null;
   #active: Country | null = null;
   #message = "";
+  #offer: (Offer & { for: string }) | null = null; // what n does while the status line is `for` (#say)
+  #viaFastest = false; // connected through "Fastest here": blocked here later, it moves on by itself
+  #troubleRun = false; // a look at the server in use, its connections failing (#serverTrouble)
   #busy = false;
+  #connectStop: AbortController | null = null; // a connect under way: its stop (d or esc, its time up)
+  #connectRun: Promise<void> | null = null; // and its promise, settled once it's over
+  #tokenRetry = false; // a connect again on a new token, Mozilla having refused the last (#connect): refused again, it's said
   // Enter with no internet: the popup says so, and it connects to `country` by itself once the internet's back
-  // (why "cut": only Iran's own sites open; tries: the Try again's that found it still so; checking: one under way)
+  // (why "cut": only the country's own sites open; tries: the Try again's that found it still so; checking: one under way)
   #offline: { country: Country; why: Exclude<Reach, "online">; tries: number; checking: boolean } | null = null;
   #skipLook = false; // its Connect anyway: the next connect doesn't look at the network first
   #lost: Exclude<Reach, "online"> | null = null; // connected, but the internet's gone ("offline") or abroad's cut off ("cut")
@@ -236,7 +344,8 @@ export class Tui {
   #pwError = "";
   #pwChecking = false;
   #pwFor: "global" | "router" | "trust" | "untrust" = "global"; // what the password is for
-  #trustAsk = false; // the popup asking to trust foxhole's certificate (relay mode)
+  #trustAsk: false | "relay" | "youtube" = false; // the popup asking to trust foxhole's certificate: relay mode's, or Shield's YouTube switch's
+  #trustFor: "relay" | "youtube" = "relay"; // what the last ask was for: what trusting it does, said once it's done
   #caOk: boolean | undefined; // whether this computer trusts it; undefined: not checked yet
   #relayCheck: { tone: "ok" | "warn" | "error" | "busy"; text: string } | null = null; // Settings' last check of the relay
   /** The test of the relay just turned on, or Checked (relaymode.ts relayTest); `open`: its popup's on screen. */
@@ -244,6 +353,9 @@ export class Tui {
   #relayTests = 0;
   #relayOld = false; // its script's code is older (the test, or a site through it, found it): its setup's offered again, to update it
   #splitOpen = false; // the Split tunneling popup is open
+  #shieldOpen = false; // Shield's popup: its lists
+  #shieldSel = 0;
+  #shieldNote = "";
   #splitSel = 0; // 0: "Everything else", then the rules, then "+ add a site"
   #splitStart = 0; // the first row shown, when the list scrolls
   #splitShown = 0; // how many rows are shown
@@ -289,6 +401,10 @@ export class Tui {
   #notesOpen = false; // the popup with what's new in the update ('u'), whose Enter updates
   #notes: Notes | null | undefined; // what's new, from GitHub: undefined while it's asked, null when it didn't answer
   #notesTop = 0; // the first line shown: ↑↓ scroll a long one
+  #newsOpen = false; // the News popup ('e', or Settings' row): every post of Foxhole's news, the newest first
+  #newsSel = 0;
+  // a post being read, from its first line shown `top`: over that list, or by itself, from the line under the buttons that tells of it
+  #post: { view: PostView; top: number } | null = null;
   #updating: { stop: AbortController; way: Way | null; progress: number } | null = null; // its Enter's download, till npm installs it
   #updateError = ""; // why the last one didn't come
   #lowSeen = ""; // the account and month it was shown for
@@ -308,6 +424,14 @@ export class Tui {
   /** Resolves "logout" when the user logged out, so the caller can forget the token. */
   async run(): Promise<"logout" | undefined> {
     useSplit(() => this.#settings.split); // live: a change applies to the next connection
+    useBlocker(() => blockerOf(this.#settings.blocker)); // Shield's, live too
+    onBlockerChange((written) => (written && this.#global?.blockerChanged(), this.#render())); // macOS's DNS relay reads a new list
+    void refreshBlocker(); // lists missing or old: directly till connected, then through the VPN
+    setInterval(() => void refreshBlocker(), 6 * 3600_000).unref();
+    // YouTube's ads (youtube.ts), once this computer trusts foxhole's certificate
+    useYoutube(() => !!blockerOf(this.#settings.blocker).youtube, () => this.#caOk === true);
+    onYoutubeNotice((msg) => ((this.#message = yellow(msg)), this.#render()));
+    void caTrusted().then((ok) => ((this.#caOk = ok), this.#render()), () => {});
     this.#followSmartDns();
     // the Split popup's counts climb as sites load, and relay mode's on the data row
     let seen = -1;
@@ -318,6 +442,7 @@ export class Tui {
     onRelayNotice((msg) => (/older code/.test(msg) && (this.#relayOld = true), (this.#message = yellow(msg)), this.#render()));
     onRelaySplit((split) => this.#saveSplit(split)); // a bot-check page's "Open it directly"
     onHot(() => this.#render()); // a new notice, under the buttons
+    onNews(() => this.#render()); // and a new post's line there (news.ts)
     setInterval(() => this.#animate(), 100).unref();
     onLog(() => this.#logsOpen && this.#renderSoon());
     onProxyWarning((msg) => {
@@ -331,6 +456,7 @@ export class Tui {
       if (!said && this.#lost) return this.#back();
       if (said || !this.#active) (this.#message = said ? red(said) : green("the internet is back")), this.#render();
     });
+    onServerTrouble(() => void this.#serverTrouble()); // the internet's there, but nothing gets through the server in use
     // A closed terminal fails every write and read (EIO): that must not crash the quit that
     // puts global mode's routes back (it comes as SIGHUP, with nothing left to draw on).
     process.stdout.on("error", () => {});
@@ -348,11 +474,16 @@ export class Tui {
     // LAN address catches switches the name can't show (when macOS hides it).
     let lan = lanIp();
     let had = true; // a network, at the last look
+    let serversWhere: string | undefined; // the network the servers were looked at on: its name and this computer's address on it
     setInterval(() => {
       void network().then((n) => {
         const was = lan;
         lan = lanIp();
         if (this.#net !== undefined && (n !== this.#net || lan !== was)) this.#refreshNet();
+        // another network blocks other servers, or none: what was heard of them was the last one's
+        const where = `${n} ${lan}`;
+        if (serversWhere !== undefined && where !== serversWhere) this.#servers.forget(), void this.#servers.look(this.#list);
+        serversWhere = where;
         // gone while connected: a look says whether the internet is too; back while waiting: a look at once
         const has = n !== null || lan !== null;
         if (has && !had) this.#netWatch?.now();
@@ -369,6 +500,7 @@ export class Tui {
   async #loadList(): Promise<void> {
     try {
       this.#setList(order(await fetchServerList()));
+      void this.#servers.look(this.#list); // which answer here, for the table to say
       if (this.#loading || this.#listOffline) this.#message = "";
       this.#listOffline = false;
       this.#followNet();
@@ -423,16 +555,12 @@ export class Tui {
     this.#followNet();
   }
 
-  /** Before Enter's connect while off: whether the internet's there (or can't be told). If not, the popup says so (#offlinePopup). */
-  async #online(): Promise<boolean> {
-    const country = this.#countries[this.#sel];
+  /** Before Enter's connect while off (part of it: busy, and stopped as it is): whether the internet's there (or can't be told). If not, the popup says so (#offlinePopup). */
+  async #online(country: Country, signal: AbortSignal): Promise<boolean> {
     if (this.#skipLook) return !(this.#skipLook = false);
-    if (!country || country === RELAY_SETUP || (country === RELAY_ROW && !loadRelay(this.#settings))) return true; // nothing to wait for
-    this.#busy = true;
     this.#message = dim(country === RELAY_ROW ? "connecting through your relay…" : `connecting to ${countryName(country.code, country.name)}…`);
     this.#render();
-    const r = await reach();
-    this.#busy = false;
+    const r = await unlessStopped(signal, reach());
     if (!r || r === "online") return true;
     this.#wait(country, r);
     return false;
@@ -456,6 +584,7 @@ export class Tui {
     const i = this.#countries.findIndex((c) => c.code === country.code);
     if (i < 0 || this.#busy) return this.#render();
     this.#sel = i;
+    this.#selTop = false;
     this.#skipLook = true;
     await this.#connectInMode();
   }
@@ -670,6 +799,91 @@ export class Tui {
         ...below,
       ],
       { title: bold(green(`Foxhole ${latestVersion()} is out`)), width: inner },
+    );
+  }
+
+  // ── Foxhole's news (news.ts): a new post said under the buttons, e reads it; all of them in a popup ────────────────
+
+  /** The post there is to read, said under the buttons till it's read (the apps bring it up; a terminal says so, as it does of an update). */
+  #postLine(width: number): string[] {
+    const up = postUp(TERMINAL);
+    const tail = " · press e to read";
+    return up ? [[`news: ${fit(oneLine(up.title), width - 6 - tail.length)} · press `, under("e"), " to read"].map(yellow).join("")] : [];
+  }
+
+  /** Settings' News row: how many posts there are, and how many of them not read here. */
+  #newsValue(): string {
+    const all = postList(TERMINAL);
+    const fresh = all.filter((p) => p.fresh).length;
+    return all.length ? `${all.length} ${all.length === 1 ? "post" : "posts"}${fresh ? yellow(` · ${fresh} new`) : ""}${dim("  ⏎ or e")}` : dim("none yet");
+  }
+
+  /** e, or Settings' row: every post; `told` (e): the one the line under the buttons tells of at once, if there's one. */
+  #openNews(told: boolean): void {
+    const up = told ? postUp(TERMINAL) : null;
+    if (up) this.#post = { view: up, top: 0 };
+    else [this.#newsOpen, this.#newsSel] = [true, 0];
+    this.#render();
+  }
+
+  /** Keystrokes in the News popup: its list, or over it the post being read (enter: its button's site, if it has one). */
+  #newsKey(key: readline.Key): void {
+    const p = this.#post;
+    if (p) {
+      if (key.name === "up" || key.name === "k") p.top = Math.max(0, p.top - 1);
+      else if (key.name === "down" || key.name === "j") p.top++; // #postPopup keeps it in range
+      else if (key.name === "return" || key.name === "escape" || key.name === "e") {
+        if (key.name === "return" && p.view.url?.startsWith("https://")) openUrl(p.view.url);
+        postSeen(p.view.id, TERMINAL); // read: closed, or its button pressed. It isn't told of again
+        this.#post = null;
+      }
+      return this.#render();
+    }
+    const posts = postList(TERMINAL);
+    if (key.name === "escape" || key.name === "e") this.#newsOpen = false;
+    else if (!posts.length) return;
+    else if (key.name === "up" || key.name === "k") this.#newsSel = (Math.min(this.#newsSel, posts.length - 1) - 1 + posts.length) % posts.length;
+    else if (key.name === "down" || key.name === "j") this.#newsSel = (this.#newsSel + 1) % posts.length;
+    else if (key.name === "return") this.#post = { view: posts[Math.min(this.#newsSel, posts.length - 1)], top: 0 };
+    this.#render();
+  }
+
+  /** Every post, the newest first: its day, its title, and "new" till it's read here. */
+  #newsPopup(frameHeight: number): string[] {
+    const posts = postList(TERMINAL);
+    this.#newsSel = Math.min(this.#newsSel, Math.max(0, posts.length - 1));
+    const { start, slice } = window(this.#newsSel, posts.length, Math.max(3, frameHeight - 8));
+    const rows = slice.map((i) => {
+      const here = i === this.#newsSel;
+      const title = fit(oneLine(posts[i].title), 62 - 2 - 14 - (posts[i].fresh ? 5 : 0));
+      return `${here ? cyan("❯") : " "} ${dim(postDay(posts[i].date).padEnd(12))}  ${here ? bold(title) : title}${posts[i].fresh ? yellow("  new") : ""}`;
+    });
+    const range = posts.length > slice.length ? dim(`  ${start + 1}–${start + slice.length} of ${posts.length}`) : "";
+    return box(
+      ["", ...(posts.length ? rows : [dim("None yet: what's new around Foxhole comes here.")]), "", dim(posts.length ? "↑↓ select · enter read · esc close" : "esc close") + range],
+      { title: bold(cyan(emoji("📣 ") + "News")), width: 62 },
+    );
+  }
+
+  /** A post: its title, its words (↑↓ scroll them when they're taller than the window), its own buttons, and where its button goes. */
+  #postPopup(width: number, frameHeight: number): string[] {
+    const p = this.#post!;
+    const v = p.view;
+    const inner = Math.min(70, width - 6); // box border + padding (4) and the overlay's margin (2)
+    const title = noteLines({ kind: "p", depth: 0, spans: [{ text: oneLine(v.title), b: true }] }, inner);
+    const body = postLines(v, inner);
+    // its buttons: its own words on them, side by side if they fit; under them, the address enter opens
+    const close = `[esc ${oneLine(v.close ?? (v.submit ? "Not now" : "Close"))}]`;
+    const both = v.submit ? [bold(green(fit(`[⏎ ${oneLine(v.submit)}]`, inner))), dim(fit(close, inner))] : [bold(fit(close, inner))];
+    const buttons = vw(both.join("   ")) <= inner ? [both.join("   ")] : both;
+    const below = v.url ? [linked(v.url, dim(fit(oneLine(v.url), inner)))] : [];
+    const room = Math.max(3, frameHeight - 8 - title.length - buttons.length - below.length); // the box's border, its empty lines, the scroll's line, the margin
+    p.top = Math.min(p.top, Math.max(0, body.length - room));
+    const shown = body.slice(p.top, p.top + room);
+    const more = body.length > room ? dim(`↑↓ ${p.top + shown.length} of ${body.length} lines`) : "";
+    return box(
+      ["", ...title, "", ...shown, more, ...buttons, ...below],
+      { title: bold(cyan(emoji("📣 ") + "News")), right: dim(postDay(v.date)), width: inner },
     );
   }
 
@@ -1013,12 +1227,17 @@ export class Tui {
           else if (key.name === "down" || key.name === "j") this.#notesTop++; // #notesPopup keeps it in range
           return this.#render();
         }
+        if (this.#post || this.#newsOpen) return this.#newsKey(key);
         if (this.#acctOpen) return this.#acctKey(key);
         if (this.#settingsOpen) return this.#settingsKey(s, key);
         if (this.#splitOpen) return this.#splitKey(s, key);
+        if (this.#shieldOpen) return this.#shieldKey(key);
         if (this.#dataOpen) return this.#dataKey(key);
+        void this.#servers.look(this.#list); // someone's at the table: its servers looked at again, if not lately
         if (key.name === "q") return void quit();
         if (key.name === "l") return void ((this.#logsOpen = true), (this.#logsNote = ""), this.#render());
+        // connecting: d or esc stops it (the window's orb is a Cancel meanwhile), a connection there was carrying on
+        if (this.#connectRun && (key.name === "d" || key.name === "escape")) return void this.#cancelConnect();
         if (this.#busy) return;
         if (key.name === "s") {
           this.#settingsOpen = true;
@@ -1027,7 +1246,8 @@ export class Tui {
           void caTrusted().then((ok) => ((this.#caOk = ok), this.#render()));
           return this.#render();
         }
-        if (key.name === "m") return void ((this.#dataOpen = true), (this.#dataSel = 0), (this.#dataNote = ""), (this.#dataShowHidden = false), this.#render());
+        if (key.name === "b") return void ((this.#shieldOpen = true), (this.#shieldNote = ""), this.#render());
+        if (key.name === "m") return void ((this.#dataOpen = true), (this.#dataSel = 0), (this.#dataNote = ""), (this.#dataShowHidden = false), (this.#dataAsk = false), this.#render());
         if (key.name === "t") {
           this.#splitOpen = true;
           this.#splitNote = "";
@@ -1038,10 +1258,12 @@ export class Tui {
           case "up":
           case "k":
             this.#sel = (this.#sel - 1 + this.#countries.length) % this.#countries.length;
+            this.#selTop = false;
             break;
           case "down":
           case "j":
             this.#sel = (this.#sel + 1) % this.#countries.length;
+            this.#selTop = false;
             break;
           case "return":
             void this.#connectInMode();
@@ -1056,14 +1278,29 @@ export class Tui {
             // the relay, from anywhere in the list
             if (this.#countries[0] !== RELAY_ROW) break;
             this.#sel = 0;
+            this.#selTop = false;
             void this.#connectInMode();
             return;
+          case "c":
+            // which locations answer on this network, looked at again now
+            void this.#servers.look(this.#list, true);
+            break;
+          case "n":
+            // what the status line offers: a location that works here (its server blocked), or the relay
+            this.#doOffer();
+            break;
+          case "f":
+            // how they're listed, in turn: Firefox's way, by name, the quickest here first (the window's #loc-sort)
+            this.#sortBy(SORTS[(SORTS.indexOf(this.#settings.sort ?? "speed") + 1) % SORTS.length]);
+            break;
           case "u":
             // what's new first: its Enter updates
             if (!canUpdate()) break;
             [this.#notesOpen, this.#notesTop, this.#updateError] = [true, 0, ""];
             if (this.#notes === undefined) void fetchNotes(latestVersion()!).then((n) => ((this.#notes = n), this.#render()));
             break;
+          case "e":
+            return this.#openNews(true);
           case "a":
           case "o": // where logging out was
             return this.#openAccounts();
@@ -1084,7 +1321,11 @@ export class Tui {
    */
   #mouse(b: number, x: number, y: number, press: (name: string) => void): void {
     if (b === 64 || b === 65) return press(b === 64 ? "up" : "down");
-    if (b !== 0 || this.#pwMode || this.#logsOpen || this.#dataOpen || this.#restoring || this.#wizard || this.#relayTest?.open || this.#blocked || this.#relayIntro || this.#trustAsk || this.#offline || this.#acctOpen || this.#lowOpen || this.#notesOpen) return;
+    if (b === 0 && (this.#post || this.#notesOpen) && !this.#pwMode && !this.#restoring) {
+      const url = linkAt(x, y); // a link in the post's words, or in the notes'
+      return void (url?.startsWith("https://") && openUrl(url));
+    }
+    if (b !== 0 || this.#newsOpen || this.#pwMode || this.#logsOpen || this.#dataOpen || this.#restoring || this.#wizard || this.#relayTest?.open || this.#blocked || this.#relayIntro || this.#trustAsk || this.#offline || this.#acctOpen || this.#lowOpen || this.#notesOpen) return;
     const h = this.#hit;
     const fx = x - h.left, fy = y - h.top;
     if (this.#settingsOpen && !this.#tgOpen && !this.#give) {
@@ -1093,19 +1334,27 @@ export class Tui {
       this.#setSel = i;
       return press("return");
     }
+    if (this.#shieldOpen) {
+      const i = fy - h.setTop;
+      if (i < 0 || i > LIST_IDS.length || fx < h.setX || fx >= h.setX + h.setW) return; // the lists, and YouTube's row
+      this.#shieldSel = i;
+      return press("return");
+    }
     if (this.#splitOpen) {
       const i = fy - h.setTop;
       if (this.#splitEdit !== null || this.#pick || i < 0 || i >= this.#splitShown || fx < h.setX || fx >= h.setX + h.setW) return;
       this.#splitSel = this.#splitStart + i;
       return press("return");
     }
-    if (linkAt(x, y)) return openUrl(REPO_URL);
+    const url = linkAt(x, y); // the repo's, or the channel's
+    if (url) return openUrl(url);
     const k = fy - h.rowsTop;
     if (k >= 0 && k < h.rows && k !== h.sep && fx >= h.rowsLeft && fx < h.rowsLeft + h.width) {
       if (this.#busy) return;
-      const i = h.start + k - (h.sep >= 0 && k > h.sep ? 1 : 0); // the line under the relay takes a row
+      const i = h.start + k - (h.sep >= 0 && k > h.sep ? 1 : 0); // the line under the relay and "Fastest here" takes a row
       if (i === this.#sel) return press("return");
       this.#sel = i;
+      this.#selTop = false;
       return this.#render();
     }
     if (fy === h.buttonsY) {
@@ -1113,79 +1362,208 @@ export class Tui {
       const a = h.buttons.lastIndexOf("[", fx), z = h.buttons.indexOf("]", fx);
       if (a < 0 || z < 0 || h.buttons.lastIndexOf("]", fx - 1) > a) return;
       const label = h.buttons.slice(a + 1, z);
-      press(label.startsWith("⏎") ? "return" : label.startsWith("Split") ? "t" : label.startsWith("Data") ? "m" : label[0].toLowerCase());
+      press(label.startsWith("⏎") ? "return" : label.startsWith("esc") ? "escape" : label.startsWith("Split") ? "t" : label.startsWith("Data") ? "m" : label[0].toLowerCase());
     }
   }
 
-  /** `looked`: the network was looked at first (Enter's, while off): a failure for want of the internet waits for it, as that does. */
-  async #connect(country = this.#countries[this.#sel], looked = false): Promise<void> {
-    if (!country) return;
+  /**
+   * Connects to `country`. `look`: the network's looked at first (Enter's, while off), and with no internet it waits for
+   * it (the popup), then connects; `looked`: it was, so a failure for want of the internet waits for it too. Busy all
+   * along, but stopped by d or esc (#cancelConnect), and by itself after CONNECT_LIMIT_MS, whatever it's waiting for: as
+   * the window's and the phone's (gui/controller.js connect).
+   */
+  async #connect(country = this.#countries[this.#sel], looked = false, look = false): Promise<void> {
+    if (!country || this.#busy || this.#connectRun) return;
     if (country === RELAY_SETUP) return void ((this.#relayIntro = true), this.#render());
     const relay = country === RELAY_ROW ? loadRelay(this.#settings) : null;
     if (country === RELAY_ROW && !relay) return;
+    const stop = new AbortController();
+    const limit = setTimeout(() => stop.abort(timeUp()), CONNECT_LIMIT_MS);
+    let over = () => {};
+    this.#connectRun = new Promise<void>((r) => (over = r));
+    this.#connectStop = stop;
     this.#busy = true;
-    this.#message = dim(relay ? "connecting through your relay…" : `connecting to ${countryName(country.code, country.name)}…`);
-    this.#render();
-    // between Firefox VPN and the relay: connections open now would go on the old way, so the proxy drops them
-    const switching = !!this.#active && !!relay !== !!this.#conn.relay;
+    let again = false;
     try {
-      // Global on: the new server's IP is pinned first, or the proxy's dial to it would loop through the tunnel.
+      again = await this.#connectSteps(country, relay, looked, look, stop.signal);
+    } finally {
+      clearTimeout(limit);
+      this.#busy = false;
+      this.#connectStop = this.#connectRun = null;
+      this.#refreshNet();
+      this.#render();
+      over();
+    }
+    if (!again) return;
+    this.#tokenRetry = true;
+    try {
+      await this.#connect(country);
+    } finally {
+      this.#tokenRetry = false;
+    }
+  }
+
+  /** #connect's steps, till `signal` stops them. True: Mozilla refused the VPN's token, a new one's in, so it connects again. */
+  async #connectSteps(country: Country, relay: RelayConfig | null, looked: boolean, look: boolean, signal: AbortSignal): Promise<boolean> {
+    const since = Date.now();
+    const took = () => `${((Date.now() - since) / 1000).toFixed(1)} s`;
+    const stopped = () => {
+      if (signal.aborted) throw signal.reason;
+    };
+    let step = "looking at the internet"; // what it's waiting for: the log says, should it be stopped or fail there
+    let again = false;
+    const fastest = country === FASTEST_ROW; // "Fastest here": `country` becomes its pick
+    try {
+      if (look && !(await this.#online(country, signal))) return false; // no internet: the popup waits for it, then connects (#goOnline)
+      if (fastest) {
+        // the quickest that answers here, as last heard; none heard yet, the first a look hears
+        step = "finding the quickest location here";
+        this.#message = dim("finding the quickest location here…");
+        this.#render();
+        const pick = await unlessStopped(signal, this.#servers.quickest(this.#list, [], signal));
+        if (!pick) throw new VpnCheckError("none of Firefox VPN's locations answer on this network", false);
+        country = pick;
+      }
+      this.#message = dim(relay ? "connecting through your relay…" : `connecting to ${countryName(country.code, country.name)}…`);
+      this.#render();
+      log(`connect: ${relay ? "through your relay" : `to ${country.code}${fastest ? ", the quickest here" : ""}`}${this.#active ? ` (from ${this.#active.code})` : ""}…`);
+      // between Firefox VPN and the relay: connections open now would go on the old way, so the proxy drops them
+      const switching = !!this.#active && !!relay !== !!this.#conn.relay;
+      // Global on: the new server's IP is pinned first, or the proxy's dial to it would loop through the tunnel. Once
+      // it's looked at, a stop meanwhile leaves the one in use as it was.
       const session = this.#global;
       if (relay) {
-        await relayCheck({ relay, server: null }); // it answers, before anything moves to it
-        await this.#conn.selectRelay(relay, session ? (s) => session.addServer(s) : undefined);
+        step = "checking your relay";
+        await unlessStopped(signal, relayCheck({ relay, server: null })); // it answers, before anything moves to it
+        await unlessStopped(signal, this.#conn.selectRelay(relay, async (s) => (await session?.addServer(s), stopped())));
       } else {
-        await this.#conn.currentPass(); // warm the pass; surfaces auth/quota errors now, while the relay (if on) still works
+        step = "getting a VPN pass from Mozilla";
+        await unlessStopped(signal, this.#conn.currentPass()); // warm the pass; surfaces auth/quota errors now, while the relay (if on) still works
         // the internet through the server picked, before anything moves to it: a pass is no proof (a network that blocks
         // the VPN's servers), and it would say connected with nothing getting through. Failing, the one in use stays.
         const conn = this.#conn;
-        await conn.selectServer(country.locked ? country : country.available ? country : null, async (s) => {
-          await session?.addServer(s);
-          await checkVpn(conn, s);
-        });
+        for (const tried: Country[] = []; ; ) {
+          const to: Country = country;
+          try {
+            await unlessStopped(
+              signal,
+              conn.selectServer(
+                to.locked ? to : to.available ? to : null,
+                async (s) => {
+                  if (!signal.aborted) step = `checking the internet through ${s.hostname}`;
+                  await session?.addServer(s);
+                  // what it found, the table says too: blocked here, or not
+                  await checkVpn(conn, s).then(
+                    () => this.#servers.heard(s, true),
+                    (err) => {
+                      if (err instanceof VpnCheckError) this.#servers.heard(s, err.answered);
+                      throw err;
+                    },
+                  );
+                  stopped();
+                },
+                (s) => this.#servers.answers(s), // of its servers, one that answers here
+              ),
+            );
+            break;
+          } catch (err) {
+            // "Fastest here"'s pick blocked here after all (the network changed its mind since the look): the next quickest
+            if (!fastest || !(err instanceof VpnCheckError) || err.answered || tried.push(to) >= FASTEST_TRIES) throw err;
+            const next = await unlessStopped(signal, this.#servers.quickest(this.#list, tried, signal));
+            if (!next) throw err;
+            log(`connect: ${to.code} is blocked here; to ${next.code}, the next quickest…`);
+            country = next;
+            this.#message = dim(`connecting to ${countryName(next.code, next.name)}…`);
+            this.#render();
+          }
+        }
       }
+      step = "starting the proxy";
       if (!this.#proxy) this.#proxy = await this.#startProxy();
       else if (switching) this.#proxy.reset();
+      stopped();
       this.#active = country;
+      this.#viaFastest = fastest;
       if (this.#global) this.#globalCountry = country;
-      saveLastCountry(country.code);
+      saveLastCountry(fastest ? FASTEST_CODE : country.code);
+      log(`connect: connected in ${took()}`);
       this.#message = relay ? purple("connected through your relay") : green("connected");
+      void refreshBlocker(); // a list that didn't come directly comes through the VPN now
       if (relay) void this.#askTrust();
       else this.#refreshUsage();
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code === "EADDRINUSE") this.#message = red(`port ${this.#port} is in use by another app (a VPN or proxy?) — quit it, or pick another port in Settings`);
-      else if (relay) this.#message = red((err as Error).message);
-      else if (err instanceof GuardianError && err.status === 401) {
-        forgetToken(); // so the next start shows the token window
-        this.#message = red("token rejected (expired) — quit and run foxhole again to get a new one");
+    } catch (thrown) {
+      if (signal.aborted && !(signal.reason as { limit?: boolean }).limit) {
+        // d or esc: a connection there was before (a switch's) carries on
+        log(`connect: cancelled after ${took()}, while ${step}`);
+        this.#message = dim("cancelled");
       } else {
-        const blocked = this.#saysBlocked(err);
-        // fetch's own message is just "fetch failed"; the network reason is in its cause
-        const cause = (err as Error).cause as { code?: string; message?: string } | undefined;
-        const ended = (err as { errno?: number }).errno === 110; // the sign-in's gone (onSignInEnded)
-        this.#message = red(`connect failed: ${(err as Error).message}${cause ? ` (${cause.code ?? cause.message})` : ""}`) + (ended ? dim(" · a: Accounts, to sign in again") : this.#relayHint());
-        const failed = this.#message;
-        // why, when it's the network (nothing said since): after a look first, it waits for it, as one found offline does
-        if (!blocked)
-          void netState().then((said) => {
-            if (!said || this.#message !== failed) return;
-            if (looked && !this.#active && !this.#busy && !this.#offline) return this.#wait(country, said === NET_CUT ? "cut" : "offline");
-            this.#message = red(said);
-            this.#render();
-          });
+        log(`connect: failed after ${took()}, while ${step}`);
+        const err = signal.aborted ? new Error(`no answer within ${CONNECT_LIMIT_MS / 1000} s, while ${step}`) : thrown;
+        if ((err as NodeJS.ErrnoException).code === "EADDRINUSE") this.#message = red(`port ${this.#port} is in use by another app (a VPN or proxy?) — quit it, or pick another port in Settings`);
+        else if (relay) this.#message = red((err as Error).message);
+        else if ((err instanceof GuardianError && err.status === 401) || (err instanceof FxaError && err.errno !== 110)) {
+          // Mozilla refused the VPN's token (a new one too: Connection asks again), or wouldn't give one. As the window and
+          // the phone do (controller.js): a new one from the account in use, then this connect again by itself. Once:
+          // refused again, it's said. Where there's no other (a pasted token, its account signed out), Accounts signs in.
+          // the status line's short (the action first), the log has why
+          forgetToken(); // a saved one (the token window's)
+          const auth = this.#tokenRetry || !this.#accounts.current ? null : authFor(this.#accounts, this.#accounts.current);
+          log(`connect: Mozilla refused the VPN's token (${(err as Error).message})${this.#tokenRetry ? ", the new one too" : auth ? " — a new one, and connecting again" : ""}`);
+          if (this.#tokenRetry) this.#message = red("token refused again — try in a few minutes");
+          else if (!auth) this.#message = red("token refused") + dim(" · a: Accounts, sign in again");
+          else {
+            auth.forget?.(); // its kept token: asked for anew
+            this.#conn.setAuth(auth);
+            this.#message = dim("getting a new token from Mozilla…");
+            again = true;
+          }
+        } else {
+          const blocked = this.#saysBlocked(err);
+          // fetch's own message is just "fetch failed"; the network reason is in its cause
+          const cause = (err as Error).cause as { code?: string; message?: string } | undefined;
+          const ended = (err as { errno?: number }).errno === 110; // the sign-in's gone (onSignInEnded)
+          // its server blocked here: n goes to the quickest location that answers, else to the relay (the window's button)
+          const here = err instanceof VpnCheckError && !err.answered;
+          const on = this.#active && this.#active !== RELAY_ROW ? this.#active : null; // a server that answers here, in use
+          const works = here ? this.#servers.best(this.#list, country, on) : null; // not the one it's on already
+          // said blocked once another location's known to answer here (it isn't the network), the one in use too
+          const named = here && (works || on) && country !== FASTEST_ROW && (country.locked || country.available);
+          const none = here && !works && this.#noneAnswer();
+          // what n does goes on a line of its own (#offerLine), the status line being too short for both
+          const hint = ended ? dim(" · a: Accounts, to sign in again") : works || none ? "" : this.#relayHint();
+          this.#say(
+            red(named ? `connect failed: ${countryName(country.code, country.name)} is blocked on this network` : none ? "connect failed: Firefox VPN is blocked on this network" : `connect failed: ${(err as Error).message}${cause ? ` (${cause.code ?? cause.message})` : ""}`) + hint,
+            works ? { kind: "connect", code: works.code } : none ? this.#relayAct() : null,
+          );
+          const failed = this.#message;
+          // why, when it's the network (nothing said since): after a look first, it waits for it, as one found offline does
+          if (!blocked)
+            void netState().then((said) => {
+              if (!said || this.#message !== failed) return;
+              if (looked && !this.#active && !this.#busy && !this.#offline) return this.#wait(country, said === NET_CUT ? "cut" : "offline");
+              this.#message = red(said);
+              this.#render();
+            });
+        }
       }
       if (this.#proxy && !this.#active) {
         await this.#proxy.close();
         this.#proxy = null;
       }
-    } finally {
-      this.#busy = false;
-      this.#refreshNet();
-      this.#render();
     }
+    return again;
+  }
+
+  /** d or esc while connecting, and Disconnect's first step: the connect under way stops at once, a connection there was before (a switch's) carrying on. */
+  async #cancelConnect(): Promise<void> {
+    const run = this.#connectRun;
+    if (!run) return;
+    this.#connectStop?.abort(new Error("cancelled"));
+    await run;
   }
 
   async #disconnect(): Promise<void> {
+    await this.#cancelConnect(); // a connect under way stops first, then off from what was there before
     this.#netPaused = null;
     this.#offline = null; // a connect waiting for the internet doesn't
     if (this.#global) await this.#disableGlobal();
@@ -1208,11 +1586,11 @@ export class Tui {
     if (!what || this.#busy) return;
     this.#message = dim(`${n}: ${what === "pause" ? "paused here, on again when you leave it" : what === "resume" ? "left the network that paused it" : "connecting"} (Settings → On this network)`);
     if (what === "pause") {
-      const was = this.#active;
+      const was = this.#viaFastest ? FASTEST_ROW : this.#active; // "Fastest here" picks anew, as the network may block its pick by then
       return void this.#disconnect().then(() => (this.#netPaused = was));
     }
     const back = this.#netPaused;
-    if (back && this.#countries.includes(back)) this.#sel = this.#countries.indexOf(back);
+    if (back && this.#countries.includes(back)) (this.#sel = this.#countries.indexOf(back)), (this.#selTop = false);
     void this.#connectInMode();
   }
 
@@ -1221,8 +1599,7 @@ export class Tui {
     this.#netPaused = null; // the user's choice from now on
     const off = !this.#active;
     const looked = off && !this.#skipLook;
-    if (off && !(await this.#online())) return; // no internet: the popup waits for it, then connects (#goOnline)
-    await this.#connect(undefined, looked);
+    await this.#connect(undefined, looked, off); // while off, it looks at the network first
     if (!off || !this.#active || this.#settings.proxyOnly || this.#global) return;
     // relay mode's certificate first: its question and the password's would come up together
     if (this.#relayOn() && !(await caTrusted())) return;
@@ -1579,6 +1956,8 @@ export class Tui {
         if (item === "relayCert") return void this.#trust(!this.#caOk);
         if (item === "relayCheck") return void this.#checkRelay();
         if (item === "telegram") return void ((this.#tgOpen = true), this.#render());
+        if (item === "shield") return void ((this.#settingsOpen = false), (this.#shieldOpen = true), (this.#shieldNote = ""), this.#render());
+        if (item === "news") return void ((this.#settingsOpen = false), this.#openNews(false));
         if (item === "give") return this.#giveOpen();
         // typed in place: the username and relay id start from the current value, the rest from scratch
         this.#edit = { key: item, text: item === "username" ? this.#settings.username : item === "relayId" ? (this.#settings.relay?.deploymentId ?? "") : "" };
@@ -1819,6 +2198,59 @@ export class Tui {
     this.#render();
   }
 
+  /** Keystrokes while Shield's popup is open: a list on or off. */
+  #shieldKey(key: readline.Key): void {
+    const b = blockerOf(this.#settings.blocker);
+    const n = LIST_IDS.length + 1; // and YouTube's ads
+    if (key.name === "t" && b.youtube && !this.#caOk) return void ((this.#trustAsk = "youtube"), (this.#trustFor = "youtube"), this.#render());
+    switch (key.name) {
+      case "escape":
+      case "b":
+        this.#shieldOpen = false;
+        break;
+      case "up":
+      case "k":
+        this.#shieldSel = (this.#shieldSel - 1 + n) % n;
+        break;
+      case "down":
+      case "j":
+        this.#shieldSel = (this.#shieldSel + 1) % n;
+        break;
+      case "return":
+      case "space": {
+        const id = LIST_IDS[this.#shieldSel];
+        if (id) return this.#saveShield({ ...b, lists: LIST_IDS.filter((l) => (l === id) !== b.lists.includes(l)) });
+        // YouTube's ads: turned on, apps found refusing the certificate are tried again, and it's asked for if need be
+        const { youtube, ...rest } = b;
+        if (youtube) return this.#saveShield(rest);
+        forgetRefusers();
+        this.#saveShield({ ...rest, youtube: true });
+        return void caTrusted().then((ok) => {
+          this.#caOk = ok;
+          if (!ok) (this.#trustAsk = "youtube"), (this.#trustFor = "youtube");
+          this.#render();
+        });
+      }
+    }
+    this.#render();
+  }
+
+  /** Saves Shield's settings: the proxy and DNS read them live, macOS's DNS relay is told, and a list turned on is got. */
+  #saveShield(blocker: Blocker): void {
+    const next = { ...this.#settings, blocker };
+    try {
+      saveSettings(next);
+    } catch (err) {
+      this.#shieldNote = red(`Couldn't save: ${(err as Error).message}`);
+      return this.#render();
+    }
+    this.#settings = next;
+    this.#shieldNote = "";
+    this.#global?.blockerChanged();
+    void refreshBlocker();
+    this.#render();
+  }
+
   /** Keystrokes while the Split tunneling popup is open. */
   #splitKey(s: string, key: readline.Key): void {
     const sp = this.#settings.split;
@@ -1867,14 +2299,16 @@ export class Tui {
       case "backspace":
         if (sel >= 1 && sel <= n) return this.#saveSplit({ ...sp, rules: sp.rules.filter((_, i) => i !== sel - 1) });
         break;
-      case "i": {
-        // smart: Iranian sites direct (smart.ts); its save data stays as it was for the next time
+      case "i":
+      case "r": {
+        // smart: Iran's (i) or Russia's (r) sites direct (smart.ts), the one picked's key again for none; save data
+        // stays as it was for Iran's next time
         if (sp.default !== "vpn") break;
-        const { smart, ...rest } = sp;
-        return this.#saveSplit(smart ? rest : { ...rest, smart: true });
+        const c: SmartCountry = key.name === "i" ? "ir" : "ru";
+        return this.#saveSplit(withCountry(sp, countryOf(sp) === c ? null : c));
       }
       case "s": {
-        if (sp.default !== "vpn" || !sp.smart) break;
+        if (sp.default !== "vpn" || countryOf(sp) !== "ir") break;
         const { probe, ...rest } = sp;
         this.#saveSplit(probe ? rest : { ...rest, probe: true });
         if (!probe) this.#splitNote = dim("Other sites are tried directly first: your provider sees which.");
@@ -1954,8 +2388,9 @@ export class Tui {
     this.#render();
     const got = await checkSite(vpn ? this.#conn : null, site);
     if (this.#splitEdit === null || parseSite(this.#splitEdit) !== site) return; // typed over meanwhile
-    const verdict = verdictOf(site, got.direct, got.vpn);
-    const [title, more] = verdictText(verdict, got.direct, got.vpn);
+    const country = countryOf(this.#settings.split); // Russia's picked: Russia's filter, and no Iranian sanctions
+    const verdict = verdictOf(site, got.direct, got.vpn, country);
+    const [title, more] = verdictText(verdict, got.direct, got.vpn, country);
     const want = wantOf(verdict);
     const now = wayOf(site);
     this.#checked = want && now !== "probe" && now !== want ? { site, via: want } : null;
@@ -2158,7 +2593,9 @@ export class Tui {
       e?.key === "password" ? "•".repeat(e.text.length) + cursor : s.password ? "••••••••" : dim("optional"),
       dim("⏎ QR code for your phone"),
       onOff(!!s.smartDns) + (s.smartDns && this.#smartDnsYields ? yellow("  paused") : s.smartDns && this.#smartDnsError ? red("  ✗ can't start") : s.smartDns && this.#routerNeedsHelper ? yellow("  a allow Telegram") : ""),
+      (blockerOf(s.blocker).lists.length ? green(`${blockerOf(s.blocker).lists.length} of ${LIST_IDS.length} lists`) : dim("off")) + dim("  ⏎ or b"),
       e?.key === "tv" ? e.text + cursor : dim("⏎ type its code"),
+      this.#newsValue(),
       dim("⏎ QR code and link"),
       e?.key === "take" ? (e.text.length > 23 ? "…" + e.text.slice(-22) : e.text) + cursor : this.#take ? yellow("⏎ import") : dim("⏎ paste a link"),
       s.relay ? green("on") + (this.#relayOld ? yellow("  ⏎ update the script") : "") : dim("off") + dim("  ⏎ step by step"),
@@ -2222,12 +2659,14 @@ export class Tui {
                         yellow("to Automatic while this computer is off or asleep."),
                       ]),
             ],
+      shield: [dim("Blocks ads, trackers, malware and more before they load, in"), dim("every app in Whole system mode, else in apps using the proxy.")],
       tv: [
         ...(e?.key === "tv"
           ? [dim("Type the 6-character code on its screen · enter send · esc cancel"), ...(this.#fullRelay() ? [`${this.#tvRelay ? green("✓") : dim("✗")} ${this.#tvRelay ? "My VPN relay too" : dim("My VPN relay too")}${dim("  tab change")}`] : [])]
           : [dim("A TV, phone or computer on this Wi-Fi, showing Foxhole's code"), dim("(a phone or computer: Sign in from another device): send it"), dim(`a sign-in of the account in use${this.#fullRelay() ? ", with your VPN relay" : ""}.`)]),
         ...(this.#tvNote ? wrap(this.#tvNote.text, 62).map({ ok: green, error: red, busy: dim }[this.#tvNote.tone]) : []),
       ],
+      news: [dim("What's new around Foxhole, from its developer. A new post is"), dim("said once, under the buttons; all of them stay here.")],
       give: [dim("Your relay and split tunneling, for the family's other devices:"), dim("a QR code for a phone to scan, or a link to send.")],
       take: e?.key === "take"
         ? [dim("Paste a Foxhole settings link · enter check · esc cancel")]
@@ -2277,19 +2716,55 @@ export class Tui {
     return box([...phone, "", dim("enter Telegram on this computer · esc back")], { title: bold(cyan("✈ Telegram")), width: 66 });
   }
 
-  /** The sites the Data popup lists: those that used the VPN this month, the biggest first; hidden ones only while shown. */
+  /** Usage monitor: on, "paused" till Foxhole restarts, or "off" for good. */
+  #counting(): "on" | "paused" | "off" {
+    return this.#settings.countSites === false ? "off" : this.#countPaused ? "paused" : "on";
+  }
+
+  /** Counts data by site again, or stops: till Foxhole restarts ("paused") or for good ("off", which forgets the month's list). */
+  #setCounting(how: "on" | "paused" | "off"): void {
+    if ((how === "off") !== (this.#settings.countSites === false)) {
+      const { countSites: _, ...rest } = this.#settings;
+      const next: Settings = how === "off" ? { ...rest, countSites: false } : rest;
+      try {
+        saveSettings(next);
+        this.#settings = next;
+      } catch (err) {
+        return void (this.#dataNote = red(`Couldn't save: ${(err as Error).message}`));
+      }
+    }
+    this.#countPaused = how === "paused";
+    setCounting(how === "on");
+    if (how === "off") forgetTraffic();
+    this.#dataSel = 0;
+    this.#dataNote = how === "on" ? green("✓ Usage monitor on") + dim(": sites show here as they load.") : "";
+  }
+
+  /** The sites the Data popup lists: those that used the VPN this month, the biggest first; hidden ones only while shown. None while not counted. */
   #dataRows() {
     const hidden = new Set(this.#settings.hiddenSites ?? []);
-    const used = traffic().sites.filter((x) => x.vpn > 0);
+    const used = this.#counting() === "on" ? traffic().sites.filter((x) => x.vpn > 0) : [];
     const rows = (this.#dataShowHidden ? used : used.filter((x) => !hidden.has(x.site))).slice(0, 12);
     return { rows, hidden, hiddenCount: used.filter((x) => hidden.has(x.site)).length };
   }
 
-  /** Keystrokes in the Data popup: ↑↓ pick a site, enter sends it direct (a rule), h hides it, a shows the hidden, esc or m closes. */
+  /**
+   * Keystrokes in the Data popup: ↑↓ pick a site, enter sends it direct (a rule), h hides it, a shows the hidden, c
+   * stops counting (asked: r till Foxhole restarts, a always) or counts again, esc or m closes.
+   */
   #dataKey(key: readline.Key): void {
     const { rows, hidden } = this.#dataRows();
     const sp = this.#settings.split;
+    if (this.#dataAsk) {
+      this.#dataAsk = false;
+      if (key.name === "r" || key.name === "a") this.#setCounting(key.name === "r" ? "paused" : "off");
+      return this.#render(); // anything else: it stays on
+    }
     if (key.name === "escape" || key.name === "m") this.#dataOpen = false;
+    else if (key.name === "c") {
+      if (this.#counting() === "on") (this.#dataAsk = true), (this.#dataNote = "");
+      else this.#setCounting("on");
+    }
     else if (key.name === "a") (this.#dataShowHidden = !this.#dataShowHidden), (this.#dataSel = 0);
     else if (key.name === "h" && rows[this.#dataSel]) {
       const site = rows[this.#dataSel].site;
@@ -2310,7 +2785,7 @@ export class Tui {
       if (sp.default !== "vpn") this.#dataNote = yellow("Everything not listed goes direct already: see Split tunneling.");
       else if (sp.rules.some((r) => r.match === site)) this.#dataNote = yellow(`${site} has a rule already: see Split tunneling.`);
       // blocked here (save data found it so), or refusing Iran: direct, it would stop working
-      else if (knownBlocked(site) || sanctioned(site)) this.#dataNote = yellow(`${site} doesn't open direct here: it stays on the VPN.`);
+      else if (knownBlocked(site) || sanctioned(site, countryOf(sp))) this.#dataNote = yellow(`${site} doesn't open direct here: it stays on the VPN.`);
       else {
         this.#saveSplit({ ...sp, rules: [...sp.rules, { match: site, via: "direct" }] });
         this.#dataNote = green(`✓ ${site} goes direct now`) + dim(": new connections skip the VPN.");
@@ -2322,7 +2797,9 @@ export class Tui {
   /** The Data popup: the month's data left and when it runs out at its rate, then the sites that spent it. */
   #dataPopup(frameHeight: number): string[] {
     const u = this.#conn.usage;
-    const { since, sites } = traffic();
+    const counting = this.#counting();
+    const on = counting === "on";
+    const { since, sites } = on ? traffic() : { since: 0, sites: [] };
     const { rows, hidden, hiddenCount } = this.#dataRows();
     const top = rows[0]?.vpn || 1;
     const direct = sites.reduce((n, x) => n + x.direct, 0);
@@ -2330,27 +2807,36 @@ export class Tui {
     const left = !u ? dim("Data left: unknown till connected.") : u.unlimited ? green("Unlimited data.") : `${bold(gb(u.remaining))} of ${gb(u.max)} left${u.reset ? dim(` · resets ${shortDate(u.reset)}`) : ""}`;
     const pace = out ? yellow(`At this rate it runs out around ${shortDate(out)}.`) : u && !u.unlimited && u.reset ? dim("At this rate it lasts till it resets.") : "";
     const listed = new Set(this.#settings.split.rules.filter((r) => r.via === "direct").map((r) => r.match));
-    const room = Math.max(3, frameHeight - 16);
+    const room = Math.max(3, frameHeight - 18); // the rest of the popup, its question's line too
     const lines = rows.slice(0, room).map((x, i) => {
       const here = i === this.#dataSel;
       const bar = "█".repeat(Math.max(1, Math.round((x.vpn / top) * 16)));
       const off = hidden.has(x.site); // shown by "show hidden sites": grayed
       return `${here ? cyan("❯") : " "} ${(here ? bold : off ? dim : (t: string) => t)(fit(x.site, 28).padEnd(28))} ${(off ? dim : cyan)(bar.padEnd(16))} ${(off ? dim : (t: string) => t)(sizeOf(x.vpn).padStart(7))}${listed.has(x.site) ? (off ? dim : green)("  direct now") : ""}${off ? dim("  hidden") : ""}`;
     });
+    // Usage monitor: its switch (c), or its question; off, no list
+    const count = this.#dataAsk
+      ? [yellow("Turn off the usage monitor?") + dim("  any other key keeps it on"), `${bold("r")} till Foxhole restarts · ${bold("a")} always, and forget this month's list`]
+      : [`${on ? lit("[x]") : dim("[ ]")} Usage monitor ${dim("· c")}${counting === "paused" ? yellow("  paused till Foxhole restarts") : counting === "off" ? dim("  off: no list of sites is kept") : ""}`];
     return box(
       [
         "",
         left,
         pace,
         "",
-        rows.length ? `Through the VPN since ${shortDate(new Date(since))}, on this computer:` : dim("Nothing through the VPN yet this month on this computer."),
-        ...lines,
-        "",
-        direct ? dim(`Direct: ${sizeOf(direct)}, none of it the VPN's data.`) : "",
-        hiddenCount || this.#dataShowHidden ? `${this.#dataShowHidden ? lit("[x]") : dim("[ ]")} Show hidden sites ${dim(`(${hiddenCount}) · a`)}` : "",
+        ...(on
+          ? [
+              rows.length ? `Through the VPN since ${shortDate(new Date(since))}, on this computer:` : dim("Nothing through the VPN yet this month on this computer."),
+              ...lines,
+              "",
+              direct ? dim(`Direct: ${sizeOf(direct)}, none of it the VPN's data.`) : "",
+              hiddenCount || this.#dataShowHidden ? `${this.#dataShowHidden ? lit("[x]") : dim("[ ]")} Show hidden sites ${dim(`(${hiddenCount}) · a`)}` : "",
+            ]
+          : []),
+        ...count,
         this.#dataNote,
         "",
-        dim(`↑↓ select · enter send it direct · h ${rows[this.#dataSel] && hidden.has(rows[this.#dataSel].site) ? "unhide" : "hide"} · esc close`),
+        dim(on ? `↑↓ select · enter send it direct · h ${rows[this.#dataSel] && hidden.has(rows[this.#dataSel].site) ? "unhide" : "hide"} · esc close` : "c count again · esc close"),
       ],
       { title: bold(cyan("◔ Data this month")), width: 66 },
     );
@@ -2370,7 +2856,13 @@ export class Tui {
   }
 
   /** The fox's next frame, over the last where the last render put it: only its lines that changed are drawn. */
+  /** Reduce Motion, as the desktop app's Settings (or its look at this computer) left it in settings.json: the fox holds still. */
+  #still(): boolean {
+    return motionView(this.#settings.motion, systemWas(this.#settings.motion)).reduced;
+  }
+
   #animate(): void {
+    if (this.#still()) return;
     const at = this.#foxAt;
     // resized: a render is coming, which places it anew
     if (!at || !screenOn || at.cols !== (process.stdout.columns || 80) || at.rows !== (process.stdout.rows || 24)) return;
@@ -2419,6 +2911,8 @@ export class Tui {
     const wide = cols >= SIDE_W;
     // A long value (e.g. a --verbose proxy error) would widen the box past the terminal, or its panel, and wrap.
     const room4value = (wide ? LEFT_W : cols - 6) - 9; // border 4, slack 2; label and gap 9
+    const offer = this.#offerLine(); // what n does, on a line of its own under the status: one more line meanwhile
+    const extra = offer ? 1 : 0;
     const headLines = [
       ["account", account],
       ["data", data],
@@ -2427,19 +2921,22 @@ export class Tui {
       ["route", route],
       ["status", status],
     ].map(([label, value]) => `${dim(label.padEnd(8))} ${fit(value, room4value)}`);
+    if (offer) headLines.push(`${bold(cyan("n".padEnd(8)))} ${fit(offer, room4value)}`);
 
-    const version = [...newsLines(Math.min(cols - 4, 76)), ...versionLines(true)];
+    const version = [...newsLines(Math.min(cols - 4, 76)), ...this.#postLine(Math.min(cols - 4, 76)), ...versionLines(true)];
     // A short window drops the tips, then the fox, before the buttons (they name the keys) get cut off.
     const foot = 4 + version.length; // a blank line, the buttons, a blank line, the version, the link
-    const foxOn = wide ? rows - foot >= FOX_H + 9 : rows - 18 - version.length - (FOX_H + 1) >= 5;
+    const foxOn = wide ? rows - foot >= FOX_H + 9 + extra : rows - 18 - extra - version.length - (FOX_H + 1) >= 5;
     const tips = wide
-      ? rows - foot - 3 >= (foxOn ? FOX_H + 9 : 9)
-      : rows - 21 - version.length - (foxOn ? FOX_H + 1 : 0) >= 6; // not at the cost of the list (6: its header, 5 countries)
+      ? rows - foot - 3 >= (foxOn ? FOX_H + 9 + extra : 9 + extra)
+      : rows - 21 - extra - version.length - (foxOn ? FOX_H + 1 : 0) >= 6; // not at the cost of the list (6: its header, 5 countries)
     // the repo's link goes too before the list gets shorter than that
-    const link = wide || rows - (tips ? 21 : 18) - version.length - (foxOn ? FOX_H + 1 : 0) >= 6;
+    const link = wide || rows - (tips ? 21 : 18) - extra - version.length - (foxOn ? FOX_H + 1 : 0) >= 6;
     const room = Math.max(3, wide
       ? rows - foot - (tips ? 3 : 0) - 6 // beside the details: the window's height
-      : rows - (tips ? 21 : 18) - version.length - (foxOn ? FOX_H + 1 : 0) + (link ? 0 : 1));
+      : rows - (tips ? 21 : 18) - extra - version.length - (foxOn ? FOX_H + 1 : 0) + (link ? 0 : 1));
+    this.#arrange(); // as now heard, sorted by speed
+    const by = this.#settings.sort ?? "speed";
     const { start, slice } = window(this.#sel, this.#countries.length, room - 1); // a line goes under the relay
     const label = (c: Country) => flagged(c.code, countryName(c.code, c.name));
     const body: (string[] | null)[] = slice.map((i) => {
@@ -2453,20 +2950,54 @@ export class Tui {
         const name = emoji("🟣 ") + "Relay · via Google";
         return [`${here ? cyan("❯") : " "} ${this.#active === c ? purple("●") : dim("○")}`, "", purple("relay"), here ? bold(purple(name)) : purple(name)];
       }
-      const mark = !c.available ? red("×") : this.#active?.code === c.code ? green("●") : dim("○");
+      if (c === FASTEST_ROW) {
+        // where it goes now: the one it's connected to, else the quickest that answers here; or it's looking, or none answers
+        const to = this.#fastestTo();
+        const heard = to && this.#servers.of(to);
+        const sv = this.#servers.summary(this.#list);
+        const lit = this.#viaFastest && !!this.#active;
+        const name = emoji("⚡ ") + "Fastest here" + (to ? ` · ${countryName(to.code, to.name)}` : "");
+        const speed = heard?.s === "ok" ? green(heard.ms ? `${heard.ms} ms` : "ok") : sv?.checking ? dim("…") : sv?.looked ? red("none") : dim("—");
+        return [`${here ? cyan("❯") : " "} ${lit ? green("●") : to ? green("○") : dim("○")}`, "", speed, here ? bold(cyan(name)) : name];
+      }
+      // whether its servers answer on this network (servercheck.ts): blocked here, it's dimmed and says so in place of its tier
+      const heard = this.#servers.of(c);
+      const active = this.#active?.code === c.code;
+      const blocked = heard?.s === "blocked" && !active;
+      const mark = !c.available || blocked ? red("×") : active ? green("●") : heard?.s === "ok" ? green("○") : heard?.s === "checking" ? dim("◌") : dim("○");
+      // sorted by speed, its column says how quickly it answers here, in place of its tier
+      const speed = !c.available ? dim("—")
+        : heard?.s === "ok" ? green(heard.ms ? `${heard.ms} ms` : "ok")
+        : blocked ? red("blocked") : heard?.s === "checking" ? dim("…") : dim("—");
       return [
         `${here ? cyan("❯") : " "} ${mark}`,
         here ? bold(c.code) : dim(c.code),
-        c.locked ? `${dim(strike("paid"))} ${green("free")}` : green("free"),
-        here ? bold(cyan(label(c))) : label(c),
+        by === "speed" ? speed : blocked ? red("blocked") : c.locked ? `${dim(strike("paid"))} ${green("free")}` : green("free"),
+        here ? bold(cyan(label(c))) : blocked ? dim(label(c)) : label(c),
       ];
     });
     if (!this.#list.length) body.push(["   ", "", "", dim("loading…")]);
-    const sep = start === 0 && body.length > 1 ? 1 : -1; // a line between the relay and the countries (grid's null)
-    if (sep > 0) body.splice(sep, 0, null);
+    // a line between the relay and "Fastest here" and the countries (grid's null), under the last of those shown: `sep`,
+    // its line in the table (#mouse), -1 for none
+    const heads = this.#countries.filter((c) => c === RELAY_ROW || c === RELAY_SETUP || c === FASTEST_ROW).length;
+    const last = heads - 1 - start;
+    let sep = -1;
+    if (last >= 0 && last < body.length - 1) body.splice((sep = last + 1), 0, null);
+    // once their servers are looked at, how many answer here; c looks again
+    const sv = this.#servers.summary(this.#list);
+    const heard = !sv ? ""
+      : sv.checking ? `checking ${sv.done}/${sv.total}…`
+      : !sv.looked ? ""
+      : sv.ok === sv.of ? green(`all ${sv.of} work here`) : !sv.ok ? red("none work here") : `${sv.ok} of ${sv.of} work here`;
+    // and when that was, once it's a minute or more ago (not scrolled: the range takes its room)
+    const min = sv?.looked && !sv.checking && sv.at ? Math.floor((Date.now() - sv.at) / 60_000) : 0;
+    const age = min < 1 ? "" : dim(` · ${min < 60 ? `${min} min` : `${Math.floor(min / 60)} h`} ago`);
+    // its key said too, scrolled or not (the range shorter beside what's heard, so the table needn't widen)
+    const check = dim(`[Check ${under("C")}]`);
+    const at = `${start + 1}–${start + slice.length}`;
     const range = this.#countries.length > room
-      ? `${start + 1}–${start + slice.length} of ${this.#countries.length}`
-      : this.#list.length ? `${this.#list.length} countries` : ""; // none yet: the list says loading…
+      ? `${heard ? `${at}/${this.#countries.length} · ${heard}` : `${at} of ${this.#countries.length}`}  ${check}`
+      : this.#list.length ? `${heard ? heard + age : `${this.#list.length} countries`}  ${check}` : ""; // none yet: the list says loading…
 
     const title = bold(cyan(emoji("🦊 ") + "foxhole-vpn"));
     const key = (k: string, rest: string) => `[${under(k)}${rest}]`;
@@ -2476,7 +3007,9 @@ export class Tui {
     const globalBtn = (tun: string) => (globalOn ? ["[x] ", under("G"), "lobal" + tun].map(on).join("") : dim(`[ ] ${under("G")}lobal${tun}`));
     // On the connected country, D disconnects (lit like a switch that's on); elsewhere Enter connects
     const sel = this.#countries[this.#sel];
-    const connectBtn = this.#active && sel?.code === this.#active.code
+    const connectBtn = this.#connectRun
+      ? bold(yellow("[esc Cancel]")) // a connect under way: it stops (#cancelConnect)
+      : this.#active && (sel?.code === this.#active.code || (sel === FASTEST_ROW && this.#viaFastest))
       ? ["[", under("D"), "isconnect]"].map(on).join("")
       : sel === RELAY_SETUP ? bold(purple("[⏎ What's Relay?]")) : bold((sel === RELAY_ROW ? purple : cyan)("[⏎ Connect]"));
     // Lit while any site is split off, like a switch that's on
@@ -2485,16 +3018,18 @@ export class Tui {
     const full = [connectBtn, globalBtn(" TUN"), splitBtn("unnel"), ...rest].join("  ");
     // An 80-column terminal: shorter labels, single spaces
     const buttons = wide || vw(full) <= 78 ? full : [connectBtn, globalBtn(""), splitBtn(""), ...rest].join(" ");
-    const table = (minWidth: number) => grid(["", "Code", "Tier", "Country"], body, { caption: bold("Locations"), captionRight: dim(range), minWidth });
+    // the sorted column's heading says so (F sorts another way): Firefox's tiers, the names, or how quickly they answer
+    const titles = ["", "Code", by === "speed" ? "Speed ↓" : by === "free" ? "Tier ↓" : "Tier", `Country${by === "name" ? " ↓" : ""}  ${dim(`[Sort ${under("F")}]`)}`];
+    const table = (minWidth: number) => grid(titles, body, { caption: bold("Locations"), captionRight: dim(range), minWidth });
     // Under a popup, its shape alone: the backdrop's colors go, which would leave half of each two-color cell
-    const covered = this.#restoring || this.#pwMode || this.#settingsOpen || this.#splitOpen || this.#logsOpen || this.#dataOpen;
-    const foxLines = foxOn ? fox(this.#mood(), Date.now(), covered, relayOn) : [];
+    const covered = this.#restoring || this.#pwMode || this.#settingsOpen || this.#splitOpen || this.#shieldOpen || this.#logsOpen || this.#dataOpen || this.#newsOpen || !!this.#post;
+    const foxLines = foxOn ? fox(this.#mood(), this.#still() ? 0 : Date.now(), covered, relayOn) : [];
     let panels: string[];
     let foxX: number, foxY: number; // where the fox is in the frame
     let tableX = 0, tableY: number, tableW: number; // and the table's first country
     if (wide) {
       // the panel and the table as tall as each other: the window's height, or the fox's
-      const height = Math.max(foxOn ? FOX_H + 9 : 8, 6 + body.length);
+      const height = Math.max(foxOn ? FOX_H + 9 + extra : 8 + extra, 6 + body.length);
       while (body.length < height - 6) body.push(["", "", "", ""]);
       // the fox above the details, the two in the middle of the panel
       const group = [...foxLines.map((l) => centerIn(l, LEFT_W)), ...(foxOn ? [""] : []), ...headLines];
@@ -2528,7 +3063,7 @@ export class Tui {
       centerIn(buttons, width),
       "",
       ...version.map((l) => centerIn(l, width)),
-      ...(link ? [centerIn(dim(repoLink), width)] : []),
+      ...(link ? [centerIn(dim(repoLink) + dim(" · Telegram: ") + dim(channelLink), width)] : []),
     ];
     const popup = this.#restoring
       ? this.#restoringPopup()
@@ -2550,10 +3085,16 @@ export class Tui {
           ? this.#lowPopup()
           : this.#notesOpen
           ? this.#notesPopup(width, frame.length)
+          : this.#post
+          ? this.#postPopup(width, frame.length)
+          : this.#newsOpen
+          ? this.#newsPopup(frame.length)
           : this.#acctOpen
           ? this.#deviceIn ? this.#devicePopup(width, frame.length) : this.#accountsPopup()
           : this.#settingsOpen
           ? this.#tgOpen ? this.#telegramPopup(frame.length) : this.#give ? this.#givePopup(frame.length) : this.#settingsPopup()
+          : this.#shieldOpen
+          ? this.#shieldPopup()
           : this.#splitOpen
             ? this.#splitPopup(frame.length)
             : this.#dataOpen
@@ -2620,6 +3161,38 @@ export class Tui {
     );
   }
 
+  /** Shield's popup: each list, on or off, and whether it's blocking yet. */
+  #shieldPopup(): string[] {
+    const b = blockerOf(this.#settings.blocker);
+    const rows = LIST_IDS.map((id, i) => {
+      const here = i === this.#shieldSel;
+      const on = b.lists.includes(id);
+      const st = on ? listState(id).state : null;
+      const status = !on ? dim("allowing") : st === "ready" ? green("blocking") : st === "failed" ? yellow("couldn't get the list: trying again") : dim("getting the list…");
+      const name = LIST_NAMES[id].padEnd(25);
+      return `${here ? cyan("❯") : " "} ${on ? green("✓") : dim("○")} ${here ? bold(name) : name}${status}`;
+    });
+    const yt = !!b.youtube;
+    const ytHere = this.#shieldSel === LIST_IDS.length;
+    const ytName = "YouTube ads".padEnd(25);
+    rows.push(`${ytHere ? cyan("❯") : " "} ${yt ? green("✓") : dim("○")} ${ytHere ? bold(ytName) : ytName}${!yt ? dim("allowing") : this.#caOk ? green("blocking in your browsers") : yellow("needs the certificate: t")}`);
+    const own = b.rules?.length ?? 0;
+    return box(
+      [
+        "",
+        ...rows,
+        "",
+        ...(ytHere
+          ? [dim("YouTube's ads taken out of its pages in your browsers, with"), dim("foxhole's certificate trusted: it opens YouTube here to edit them.")]
+          : [dim("Blocks the sites on the lists you turn on: in every app in Whole"), dim("system mode, else in apps using the proxy, and for TVs using"), dim("Smart DNS. Changes apply to new connections.")]),
+        ...(own ? [dim(`And ${own} rule${own === 1 ? "" : "s"} of your own, from the desktop app or settings.json.`)] : []),
+        this.#shieldNote,
+        dim("↑↓ select · enter on/off · esc close"),
+      ],
+      { title: bold(cyan("Shield")), width: 66 },
+    );
+  }
+
   /** The Split tunneling popup: everything else's way, then each rule's, with how many connections each took. */
   #splitPopup(frameHeight: number): string[] {
     if (this.#pick) return this.#pickPopup(frameHeight);
@@ -2632,7 +3205,9 @@ export class Tui {
       ...sp.rules.map((r) => ({ label: r.match, way: way(r.via), took: took(r.match) })),
       { label: e !== null ? (e.length > 33 ? `…${e.slice(-32)}` : e) + cyan("▏") : dim("+ add a site or app"), way: "", took: "" }, // typing: its end shows
     ];
-    const room = Math.max(3, frameHeight - 13); // what fits beside the popup's other lines
+    // smart's line, with save data's under it for Iran's, or why there's none for Russia's
+    const country = sp.default === "vpn" && e === null ? countryOf(sp) : null;
+    const room = Math.max(3, frameHeight - 13 - (country ? 1 : 0)); // what fits beside the popup's other lines
     const { start, slice } = window(this.#splitSel, all.length, room);
     this.#splitStart = start;
     this.#splitShown = slice.length;
@@ -2654,10 +3229,20 @@ export class Tui {
               ? [dim("A site covers its subdomains; the most specific rule wins."), dim("Direct sites see your real IP. Applies to new connections.")]
               : [dim(`A new site or app goes ${sp.default === "vpn" ? "direct" : "through the VPN"}: unlike the rest.`), ""];
     const tick = (on: boolean | undefined, what: string, key: string) => `${on ? green("✓") : dim("○")} ${what} ${dim(`(${under(key)})`)}`;
-    // smart (smart.ts) only decides with everything else through the VPN
+    const pick = (on: boolean, what: string, key: string) => `${on ? green("●") : dim("○")} ${what} ${dim(`(${under(key)})`)}`;
+    // smart (smart.ts) only decides with everything else through the VPN: a country's sites direct, one at most; save
+    // data under Iran's, as its own; with Russia's, why there's none
+    const lead = "Your country's sites direct  ";
     const smart =
       sp.default === "vpn" && e === null
-        ? [`${tick(sp.smart, "Iranian sites direct", "i")}${sp.smart ? `   ${tick(sp.probe, "Save data", "s")}   ${took(SMART)}` : ""}`]
+        ? [
+            `${lead}${pick(country === "ir", "Iran", "i")}  ${pick(country === "ru", "Russia", "r")}${country ? `  ${took(smartKey(country))}` : ""}`,
+            ...(country === "ir"
+              ? [" ".repeat(lead.length) + tick(sp.probe, "Save data", "s")]
+              : country === "ru"
+                ? [dim("No save data for Russia: it slows sites, which a try can't catch.")]
+                : []),
+          ]
         : [];
     return box(
       ["", ...rows, "", ...smart, ...help, this.#splitNote, "", dim("↑↓ select · enter VPN/direct · a add · p apps · x del · esc close")],
@@ -2687,13 +3272,53 @@ export class Tui {
     this.#render();
   }
 
-  /** The Locations: the relay first (dimmed until one is set up), then the countries. The selection stays on its row. */
+  /**
+   * The Locations: the relay first (dimmed until one is set up), then "Fastest here" (once there are countries), then
+   * the countries. The selection stays on its row; none picked before, it's on "Fastest here", which goes where it works.
+   */
   #setList(list: Country[]): void {
     const at = this.#countries[this.#sel]?.code ?? loadLastCountry();
     this.#list = list;
-    this.#countries = [loadRelay(this.#settings) ? RELAY_ROW : RELAY_SETUP, ...list];
+    this.#countries = [...this.#heads(), ...this.#sorted()];
     const i = this.#countries.findIndex((c) => c.code === at);
     this.#sel = i >= 0 ? i : this.#countries[0] === RELAY_SETUP && list.length ? 1 : 0; // else the first to connect to
+    if (i < 0) this.#selTop = true;
+  }
+
+  /** The rows before the countries: the relay (its setup's, till one's set up), and "Fastest here" once there are countries. */
+  #heads(): Country[] {
+    return [loadRelay(this.#settings) ? RELAY_ROW : RELAY_SETUP, ...(this.#list.length ? [FASTEST_ROW] : [])];
+  }
+
+  /** The countries in Settings' sort (servercheck.ts sortLocations), by their names as the list shows them. */
+  #sorted(): Country[] {
+    return sortLocations(this.#list, this.#settings.sort ?? "speed", (c) => this.#servers.of(c), (c) => countryName(c.code, c.name));
+  }
+
+  /** The countries put in their sort again (the quickest's change as their servers are heard): the selection stays on its row. */
+  #arrange(): void {
+    const heads = this.#countries.filter((c) => c === RELAY_ROW || c === RELAY_SETUP || c === FASTEST_ROW);
+    const sorted = this.#sorted();
+    if (sorted.every((c, i) => this.#countries[i + heads.length] === c)) return;
+    const at = this.#countries[this.#sel];
+    this.#countries = [...heads, ...sorted];
+    if (!this.#selTop) this.#sel = Math.max(0, this.#countries.indexOf(at)); // put on the top by itself: there it stays
+  }
+
+  /** Another sort (F): kept in settings.json, the window's too; the cursor on the first country, where it puts what's asked for. */
+  #sortBy(by: LocSort): void {
+    const next = { ...this.#settings, sort: by === "speed" ? undefined : by }; // the default: no key
+    try {
+      saveSettings(next);
+    } catch {
+      // only for next time: it's sorted so now all the same
+    }
+    this.#settings = next;
+    if (by === "speed") void this.#servers.look(this.#list); // unless that's been done in the last 10 minutes
+    this.#arrange();
+    // on the first country, under the relay and "Fastest here"
+    if (this.#list.length) (this.#sel = this.#countries.indexOf(FASTEST_ROW) + 1), (this.#selTop = true);
+    this.#render();
   }
 
   /** Connected through the relay (relaymode.ts), not Firefox VPN. */
@@ -2744,10 +3369,99 @@ export class Tui {
     return this.#countries[0] === RELAY_ROW && !this.#relayOn() ? dim(" · R: browse through your relay") : "";
   }
 
+  /** The status line, and what n does while it's on screen (Offer): the window's toast and its button. */
+  #say(text: string, offer: Offer | null = null): void {
+    this.#message = text;
+    this.#offer = offer && { ...offer, for: text };
+    this.#render();
+  }
+
+  /** What n does now: the status line's offer, while it's still the one on screen; none while connecting. */
+  #doOffer(): void {
+    const o = this.#offer;
+    if (!o || o.for !== this.#message || this.#busy) return;
+    this.#offer = null;
+    if (o.kind === "setupRelay") return void ((this.#relayIntro = true), this.#render());
+    const to = o.kind === "relay" ? this.#countries.find((c) => c === RELAY_ROW) : this.#list.find((c) => c.code === o.code);
+    if (!to) return;
+    this.#netPaused = null; // the user's choice from now on
+    void this.#connect(to);
+  }
+
+  /** None of the locations answers here, as the last look heard (not one under way). */
+  #noneAnswer(): boolean {
+    const sv = this.#servers.summary(this.#list);
+    return !!sv?.looked && !sv.checking && sv.ok === 0;
+  }
+
+  /** With Firefox VPN blocked here: n's offer, the relay, or its setup when there's none yet. */
+  #relayAct(): Offer {
+    return loadRelay(this.#settings) ? { kind: "relay" } : { kind: "setupRelay" };
+  }
+
+  /**
+   * What n does now, in words for the line under the status (its label "n"): while the status line it came with is on
+   * screen, and nothing's under way; null for none.
+   */
+  #offerLine(): string | null {
+    const o = this.#offer;
+    if (!o || o.for !== this.#message || this.#busy) return null;
+    if (o.kind === "relay") return purple("browse through your relay");
+    if (o.kind === "setupRelay") return purple("set up Relay, through Google");
+    const to = this.#list.find((c) => c.code === o.code);
+    return to ? cyan(`${this.#active ? "switch" : "connect"} to ${flagged(to.code, countryName(to.code, to.name))}`) : null;
+  }
+
+  /** Where "Fastest here" goes: the one it's connected to, else the quickest that answers here now (null: none heard yet). */
+  #fastestTo(): Country | null {
+    return this.#viaFastest && this.#active ? this.#active : this.#servers.best(this.#list);
+  }
+
+  /**
+   * The VPN's connections fail while the network's fine (proxy.ts onServerTrouble): the server in use is looked at, and
+   * if it's silent, all of them (servercheck.ts trouble), as the window's and the phone's (controller.js #serverTrouble).
+   * Another of the location's servers answers: connected to it. Blocked here now: "Fastest here" moves on by itself,
+   * else the status line says so, n going to the quickest that answers, or to the relay when none does.
+   */
+  async #serverTrouble(): Promise<void> {
+    const country = this.#active;
+    const server = this.#conn.server;
+    if (!country || country === RELAY_ROW || !server || this.#busy || this.#lost || this.#troubleRun) return;
+    this.#troubleRun = true;
+    let found;
+    try {
+      found = await this.#servers.trouble(this.#list, country, server);
+    } finally {
+      this.#troubleRun = false;
+    }
+    // moved meanwhile, or off: what was found is the table's, not the status line's
+    if (!found || found.kind === "fine" || this.#active !== country || this.#busy || this.#conn.server !== server) return;
+    const name = countryName(country.code, country.name);
+    if (found.kind === "server") {
+      log(`server: ${server.hostname} doesn't answer on this network now; another of ${country.code}'s does`);
+      return void this.#connect(this.#viaFastest ? FASTEST_ROW : country);
+    }
+    if (found.to && this.#viaFastest) {
+      log(`server: ${country.code} got blocked on this network; to the quickest that answers`);
+      await this.#connect(FASTEST_ROW);
+      if (this.#active && this.#active !== country) this.#say(green(`${name} got blocked on this network · moved to ${countryName(this.#active.code, this.#active.name)}`));
+      return;
+    }
+    if (found.to) {
+      const to = countryName(found.to.code, found.to.name);
+      log(`${name} got blocked on this network`);
+      log(`${name} got blocked on this network; ${to} works here`);
+      return this.#say(yellow(`${name} got blocked on this network`), { kind: "connect", code: found.to.code });
+    }
+    log(`${name} got blocked on this network, as all of Firefox VPN's locations are`);
+    this.#say(red(`${name} got blocked on this network, as all of Firefox VPN's locations are`), this.#relayAct());
+  }
+
   /** After connecting to the relay: asks to trust foxhole's certificate, if this computer doesn't yet (sites won't open). */
   async #askTrust(): Promise<void> {
     this.#caOk = await caTrusted();
-    this.#trustAsk = !this.#caOk && this.#relayOn();
+    this.#trustAsk = !this.#caOk && this.#relayOn() && "relay";
+    if (this.#trustAsk) this.#trustFor = "relay";
     this.#render();
   }
 
@@ -2764,7 +3478,10 @@ export class Tui {
     try {
       await setCaTrust(add, priv);
       this.#caOk = await caTrusted();
-      this.#message = !add ? dim("certificate removed") : this.#caOk ? purple("✓ Certificate trusted. Restart your browser, then sites open through the relay.") : yellow("certificate added, but not trusted yet");
+      this.#message = !add ? dim("certificate removed")
+        : !this.#caOk ? yellow("certificate added, but not trusted yet")
+        : this.#trustFor === "youtube" ? green("✓ Certificate trusted. Restart your browser, then YouTube's ads are gone.")
+        : purple("✓ Certificate trusted. Restart your browser, then sites open through the relay.");
     } catch (err) {
       this.#message = red(`certificate ${add ? "not trusted" : "not removed"}: ${(err as Error).message}`);
     } finally {
@@ -2776,15 +3493,15 @@ export class Tui {
 
   #trustPopup(): string[] {
     const how = process.platform === "darwin" ? "macOS asks for your password once," : process.platform === "win32" ? "Windows asks you to confirm once," : "It takes your sudo password once,";
+    const yt = this.#trustAsk === "youtube";
     return box(
       [
         "",
-        bold(purple("Trust foxhole's certificate to browse")),
+        bold(purple(yt ? "Trust foxhole's certificate for YouTube" : "Trust foxhole's certificate to browse")),
         "",
-        "The relay can only fetch pages, so foxhole opens",
-        "each site's encryption on this computer to carry",
-        "it, with certificates from its own authority: made",
-        "on this computer, and never sent anywhere.",
+        ...(yt
+          ? ["To take out YouTube's ads, foxhole opens YouTube's", "encryption on this computer, with certificates from", "its own authority: made on this computer, and never", "sent anywhere."]
+          : ["The relay can only fetch pages, so foxhole opens", "each site's encryption on this computer to carry", "it, with certificates from its own authority: made", "on this computer, and never sent anywhere."]),
         "",
         how,
         "then restart your browser.",
@@ -2819,7 +3536,7 @@ export class Tui {
         "",
         bold(yellow(cut ? "International internet looks cut off" : "You're offline")),
         "",
-        ...wrap(cut ? "Iran's own sites open, but nothing abroad does, so the VPN can't connect. It isn't your Wi-Fi, nor foxhole." : "foxhole can't reach the internet. Turn on Wi-Fi, or plug in a cable.", 54),
+        ...wrap(cut ? "Your country's own sites open, but nothing abroad does, so the VPN can't connect. It isn't your Wi-Fi, nor foxhole." : "foxhole can't reach the internet. Turn on Wi-Fi, or plug in a cable.", 54),
         "",
         note,
         ...wrap(`foxhole connects to ${where} as soon as ${cut ? "it's back" : "you're back online"}.`, 54),

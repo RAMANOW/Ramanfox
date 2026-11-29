@@ -11,4 +11,6 @@
     <string name="resume">بەردەوامبوون</string>
     <string name="disconnect">پچڕاندن</string>
     <string name="starting">دەست پێ دەکات…</string>
+    <string name="channel">پەیوەندی</string>
+    <string name="allow_installs">لێرە رامان فاکس هەڵبکە، پاشان بگەڕێوە</string>
 </resources>

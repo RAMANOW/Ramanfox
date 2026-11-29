@@ -41,7 +41,7 @@ object Status {
 
   /** Foxhole's own words (res/values, values-fa, values-ru) in the language Settings has, whatever the phone's is. */
   fun words(ctx: Context): Context {
-    val lang = prefs(ctx).getString("lang", null) ?: "en" // the core's not said yet
+    val lang = prefs(ctx).getString("lang", null) ?: "fa" // the core's not said yet (Raman Fox: Persian by default)
     return ctx.createConfigurationContext(Configuration(ctx.resources.configuration).apply { setLocale(Locale.forLanguageTag(lang)) })
   }
 
@@ -55,7 +55,7 @@ object Status {
       .putString("left", o.optString("left"))
       .putFloat("fraction", o.optDouble("fraction", -1.0).toFloat())
       .putBoolean("signedIn", o.optBoolean("signedIn"))
-      .putString("lang", o.optString("lang", "en"))
+      .putString("lang", o.optString("lang", "fa"))
       .apply()
     FoxholeTile.redraw(ctx)
     DataWidget.redraw(ctx)

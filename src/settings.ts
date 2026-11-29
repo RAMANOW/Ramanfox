@@ -5,6 +5,8 @@ import { dirname, join } from "node:path";
 import { userHome } from "./profile.js";
 import type { ProxyLogin } from "./proxy.js";
 import { NO_SPLIT, appOf, parseApp, parseSite, type Split, type Via } from "./split.js";
+import { parseBlocker, type Blocker } from "./blocker.js";
+import { parseMotion, type Motion } from "./motion.js";
 
 export interface Settings {
   share: boolean; // proxy reachable from other devices on this network (0.0.0.0), not just this computer
@@ -20,6 +22,10 @@ export interface Settings {
   networks?: Record<string, NetRule>; // what joining a network does, by its name as netinfo.ts network() gives it
   lang?: "en" | "fa" | "ckb" | "ru"; // the desktop and phone apps' language (Settings → Language): their window, tray and notification
   hiddenSites?: string[]; // sites left out of the Data list (TUI and app), till its "show hidden" switch is on
+  countSites?: false; // Data's "Usage monitor" turned off for good (traffic.ts setCounting); on, no key
+  blocker?: Blocker; // Shield (blocker.ts): the block lists on, YouTube's ads, the user's own rules; none: its defaults
+  sort?: "free" | "name"; // how the Locations are listed (servercheck.ts sortLocations): Firefox's, free ones first, or by name; none: the quickest here first
+  motion?: Motion; // Settings → Reduce Motion (motion.ts): the device as the apps first found it, the user's choice, the notice
 }
 
 /** A network's rule: connect on joining it; or pause there (disconnect, and connect again as before on leaving it). */
@@ -64,14 +70,22 @@ const isVia = (v: unknown): v is Via => v === "vpn" || v === "direct";
 
 /** The split rules a file holds, each checked like a typed one; anything else dropped. Pure. */
 function parseSplit(v: unknown): Split {
-  const o = (v && typeof v === "object" ? v : {}) as { default?: unknown; rules?: unknown; smart?: unknown; probe?: unknown };
+  const o = (v && typeof v === "object" ? v : {}) as { default?: unknown; rules?: unknown; smart?: unknown; probe?: unknown; push?: unknown; dnsLocal?: unknown };
   const rules: Split["rules"] = [];
   for (const r of Array.isArray(o.rules) ? (o.rules as { match?: unknown; via?: unknown }[]) : []) {
     const match = typeof r?.match === "string" ? (appOf(r.match) !== null ? parseApp(r.match) : parseSite(r.match)) : null;
     if (match && isVia(r.via) && !rules.some((x) => x.match === match)) rules.push({ match, via: r.via });
   }
-  // smart and probe only when on, to keep the file clean
-  return { default: isVia(o.default) ? o.default : NO_SPLIT.default, rules, ...(o.smart === true && { smart: true }), ...(o.probe === true && { probe: true }) };
+  // smart (true: Iran's sites, "ru": Russia's), probe and push only when on, to keep the file clean
+  return {
+    default: isVia(o.default) ? o.default : NO_SPLIT.default,
+    rules,
+    ...(o.smart === true && { smart: true }),
+    ...(o.smart === "ru" && { smart: "ru" as const }),
+    ...(o.probe === true && { probe: true }),
+    ...(o.push === true && { push: true }),
+    ...(o.dnsLocal === true && { dnsLocal: true }), // Raman Fox: DNS through the VPN turned off
+  };
 }
 
 /** The relay a file holds, if both parts are non-empty strings; else undefined. Pure. */
@@ -104,6 +118,10 @@ export function parseSettings(json: string): Settings {
     ...(parseNetworks(o.networks) && { networks: parseNetworks(o.networks) }),
     ...(o.lang === "en" || o.lang === "fa" || o.lang === "ckb" || o.lang === "ru" ? { lang: o.lang } : {}),
     ...(parseHidden(o.hiddenSites) && { hiddenSites: parseHidden(o.hiddenSites) }),
+    ...(o.countSites === false && { countSites: false as const }),
+    ...(parseBlocker(o.blocker) && { blocker: parseBlocker(o.blocker) }),
+    ...(o.sort === "free" || o.sort === "name" ? { sort: o.sort } : {}),
+    ...(parseMotion(o.motion) && { motion: parseMotion(o.motion) }),
   };
 }
 

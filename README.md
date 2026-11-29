@@ -9,13 +9,17 @@
 > Unofficial. Not affiliated with Mozilla. Your Mozilla account and its monthly data cap are your responsibility.
 
 Based on [Foxhole VPN](https://github.com/Diercohen/foxhole-vpn) by Diercohen (MIT License).
-Raman Fox 1.0.0 is Foxhole 1.3.3 with its own name, icon, languages and update channel; the connection code is Foxhole's, unchanged.
+Raman Fox 2.0.0 is Foxhole 2.0.0 (its native Android app) with its own name, icon, languages and update channel, and
+"DNS through the VPN"; the connection code is Foxhole's, unchanged.
 
 ## امکانات · Features
 
 - 🔑 ورود با حساب Firefox/Mozilla · sign in with your Firefox (Mozilla) account
 - 🌍 همهٔ سرورهای Firefox VPN: آمریکا، آلمان، ژاپن، استرالیا، آرژانتین، آفریقای جنوبی · all Firefox VPN servers (US, DE, JP, AU, AR, ZA)
-- 🛡️ VPN برای کل سیستم (همهٔ برنامه‌ها) یا فقط پراکسی SOCKS5/HTTP · whole-system VPN, or proxy only
+- 🛡️ VPN برای کل سیستم (همهٔ برنامه‌ها) · whole-system VPN (Android's own VPN; 2.0.0 has no Proxy only on Android)
+- 🧭 DNS از راه VPN (پیش‌فرض روشن): نشانی سایت‌ها در خروجی VPN پیدا می‌شود، نه با DNS اینترنت شما · DNS through the VPN (on by default)
+- 🚫 «سپر»: مسدودکردن بدافزار، تبلیغ و ردیاب · Shield: blocks malware, ads and trackers
+- ⚡ «سریع‌ترین اینجا»: سرورهایی که روی این شبکه کار می‌کنند، سریع‌ترین اول · Fastest here: the locations that work on this network
 - ✂️ تفکیک ترافیک (سایت‌ها و برنامه‌ها) · split tunneling by site and app
 - 🇮🇷 سایت‌های ایرانی مستقیم، و «صرفه‌جویی در حجم» · Iranian sites direct, and Save data
 - 🔎 بررسی «مسدود یا تحریم؟» برای هر سایت · blocked-or-sanctioned check per site
@@ -26,19 +30,29 @@ Raman Fox 1.0.0 is Foxhole 1.3.3 with its own name, icon, languages and update c
 - 🧮 حالت ماشین‌حساب، کاشی تنظیمات سریع و ویجت · calculator disguise, Quick Settings tile, widget
 - 🗣️ فارسی (پیش‌فرض)، کوردی سورانی، English، Русский · Persian (default), Kurdish Sorani, English, Russian
 
-## What Raman Fox changes from Foxhole 1.3.3
+## What Raman Fox changes from Foxhole 2.0.0
 
-- Name «رامان فاکس» / Raman Fox, new launcher icon and TV banner (white fox + R on indigo→cyan), applicationId
-  `com.ramanow.ramanfox`, so it installs beside Foxhole and is signed with its own key.
-- Persian is the default language; Kurdish Sorani (`gui/renderer/ckb.js`, right to left, Vazirmatn) is added, with
-  Persian shown for any text not yet translated into Kurdish.
-- Foxhole's name in the UI is shown as Raman Fox (display only: `gui/renderer/app.js` `brandPage`, so every
-  translation key and all connection code stay as they are).
-- **Foxhole's hot-update channel is switched off** (`src/hot.ts` `HOT_DISABLED`; `hot.json` and `sign-hot.mjs`
-  removed): Raman Fox never fetches Foxhole's signed hot.json, so it runs on 1.3.3's built-in Iran fixes.
-- **App updates come only from this repo's releases** (`src/ui.ts` `REPO_URL`), looking for `raman-fox-<version>.apk`
-  signed with Raman Fox's key; it never downloads Foxhole's APKs.
-- The desktop apps and the CLI are still in the tree (Foxhole's), but only the Android app is built and released here.
+- Name «رامان فاکس» / Raman Fox, its launcher icon and TV banner (white fox + R on indigo→cyan), applicationId
+  `com.ramanow.ramanfox`, so it installs beside Foxhole and is signed with its own key (the same key as 1.0.0, so 2.0.0
+  installs over it).
+- Persian is the default language; Kurdish Sorani (`gui/renderer/ckb.js` → `words/ckb.json`, right to left, Vazirmatn)
+  is added, with Persian shown for any text not yet translated into Kurdish.
+- Foxhole's name in the screens is shown as Raman Fox (display only: `ui/Words.kt` `branded`, and `brandT` in
+  `mobile/node/main.mjs`, so every translation key and all connection code stay as they are). The relay certificate
+  keeps its real name, Foxhole Relay CA.
+- **Foxhole's signed channels are switched off** (`src/hot.ts` `HOT_DISABLED`, in `signedFile`): Raman Fox never fetches
+  Foxhole's hot.json or its news feed, and never reads one kept on disk; `hot.json`, `sign-hot.mjs` and `news/` are
+  removed. Foxhole's Telegram channel card and link are not shown.
+- **App updates come only from this repo's releases** (`src/ui.ts` `REPO_URL`, `ui/Links.kt`), looking for
+  `raman-fox-<version>.apk` signed with Raman Fox's key; it never downloads Foxhole's APKs.
+- **DNS through the VPN** (Split tunneling → DNS through the VPN; on by default, `split.dnsLocal` when off): a site that
+  goes through the VPN is dialled by name, so it is looked up at the VPN's exit, in the country you are connected to,
+  and the DNS location matches the VPN's IP. With it on, Save data's direct tries look a name up through the VPN too
+  (DNS over HTTPS to Cloudflare through the tunnel: `src/proxy.ts` `vpnLookup`), so the internet provider's DNS sees
+  neither. Direct sites (Iran's, your Direct rules) still use the network's own DNS, as direct traffic must.
+- The desktop apps and the CLI are still in the tree (Foxhole's), but only the Android app is built here. CI
+  (`.github/workflows/release.yml`) builds it on every push to main, with Android's debug key; the release APK is that
+  build signed with the Raman Fox key, which never goes to GitHub.
 
 ## Where vpn.mozilla.org is blocked (e.g. Iran)
 

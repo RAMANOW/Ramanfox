@@ -1,8 +1,5 @@
 cmake_minimum_required(VERSION 3.13)
-project(appmodules)
-
-# React Native's own native part (the TurboModules' glue), as its default app setup builds it
-include(${REACT_ANDROID_DIR}/cmake-utils/ReactNative-application.cmake)
+project(foxhole)
 
 # Node (nodejs-mobile's libnode.so, fetched by scripts/prepare.mjs into NODE_DIR), started by Core.kt
 add_library(node SHARED IMPORTED)
