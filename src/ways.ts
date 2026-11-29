@@ -10,20 +10,20 @@ import { pipeline } from "node:stream/promises";
 import type { Connection } from "./connection.js";
 import { httpsGet, type Tunnel } from "./global.js";
 import { log } from "./log.js";
-import { vpnTunnel } from "./proxy.js";
+import { vpnTunnel, type ProxyLogin } from "./proxy.js";
 import { relayGet } from "./relaymode.js";
 
 /** A way to the internet for an update. */
 export type Way =
   | { via: "direct" }
-  | { via: "vpn"; proxy: { host: string; port: number } } // the local proxy, while it carries Firefox VPN
+  | { via: "vpn"; proxy: { host: string; port: number; login?: ProxyLogin } } // the local proxy, while it carries Firefox VPN
   | { via: "vpn"; tunnel: Tunnel } // Firefox VPN opened for this, while it's off
   | { via: "relay"; conn: Pick<Connection, "relay" | "server"> }; // the user's Apps Script
 
 /** What the ways depend on, as the app has it now. */
 export interface WayState {
   /** The local proxy while it carries Firefox VPN: connected, and not in relay mode. */
-  vpn?: { host: string; port: number } | null;
+  vpn?: { host: string; port: number; login?: ProxyLogin } | null;
   /** The account in use, once signed in: Firefox VPN can then be opened for an update while it's off. */
   conn?: Pick<Connection, "anyServer" | "currentPass"> | null;
   /** The relay when one is set up: relay mode's connection while it's on (global mode pins its front). */

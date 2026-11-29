@@ -150,6 +150,27 @@ const IDLE_MS = 60_000; // a flow nothing went through for this long is closed (
 const MAX_FLOWS = 256; // per association
 const QUEUE = 64; // datagrams held while a flow's stream opens
 
+/**
+ * Raman Fox: the answer a QUIC client gets for its first packet (a long-header packet: an Initial) where QUIC can't go,
+ * as the desktop's tun turns it back (global.ts QUIC_REJECT): a Version Negotiation packet (RFC 9000 §17.2.1) that
+ * offers only a reserved version (§15), which no client speaks. Chrome (and Cronet, in apps) then gives QUIC up for
+ * that site at once and goes on over TCP, where a QUIC packet dropped in silence keeps it waiting, and on a network it
+ * knows QUIC works on, fails the page (ERR_QUIC_PROTOCOL_ERROR). Null for anything else (a short-header packet, a
+ * Version Negotiation, too short to be QUIC). Pure.
+ */
+export function quicRefusal(b: Buffer): Buffer | null {
+  if (b.length < 7 || (b[0] & 0xc0) !== 0xc0) return null; // long header, fixed bit set: a client's first packets
+  if (b.readUInt32BE(1) === 0) return null; // a Version Negotiation itself
+  const dcidLen = b[5];
+  if (dcidLen > 20 || b.length < 7 + dcidLen) return null;
+  const dcid = b.subarray(6, 6 + dcidLen);
+  const scidLen = b[6 + dcidLen];
+  if (scidLen > 20 || b.length < 7 + dcidLen + scidLen) return null;
+  const scid = b.subarray(7 + dcidLen, 7 + dcidLen + scidLen);
+  // its connection IDs swapped, as a server's reply has them; then the one version offered: 0x?a?a?a?a, reserved
+  return Buffer.concat([Buffer.from([0xc0 | (b[0] & 0x3f), 0, 0, 0, 0, scid.length]), scid, Buffer.from([dcid.length]), dcid, Buffer.from([0x1a, 0x2a, 0x3a, 0x4a])]);
+}
+
 /** Whether UDP to `port` is worth sending to the VPN: not QUIC, not a port it refused lately. */
 export function udpPortOk(port: number, now = Date.now()): boolean {
   return !QUIC.has(port) && (refused.get(port) ?? 0) <= now;
@@ -250,11 +271,18 @@ function vpnFlow(conn: Conn, host: string, port: number, back: (data: Buffer) =>
 export type PastTun = (ip: string) => Promise<{ localAddress?: string } | null>;
 
 /**
+ * Raman Fox: a DNS question (its wire format) answered through the VPN, as DNS over HTTPS (proxy.ts vpnDns), or null
+ * where it can't be. The VPN takes no UDP to port 53, so an app's own DNS server (one not the tun's, which hev's
+ * mapdns answers) is asked this way, never the network's.
+ */
+export type VpnDns = (query: Buffer) => Promise<Buffer | null>;
+
+/**
  * Serves one SOCKS5 UDP ASSOCIATE: a relay socket on the address `client` reached us on, its datagrams each to the VPN
  * (a flow per destination) or direct, as the split rules say; answers come back the same way. It ends with `client`'s
  * connection, as RFC 1928 has it.
  */
-export async function udpAssociate(client: net.Socket, conn: Conn, pastTun: PastTun): Promise<void> {
+export async function udpAssociate(client: net.Socket, conn: Conn, pastTun: PastTun, vpnDns?: VpnDns): Promise<void> {
   const local = client.localAddress?.replace(/^::ffff:/, "") ?? "127.0.0.1";
   const peerIp = client.remoteAddress?.replace(/^::ffff:/, "");
   const relay = dgram.createSocket(net.isIPv6(local) ? "udp6" : "udp4");
@@ -313,10 +341,19 @@ export async function udpAssociate(client: net.Socket, conn: Conn, pastTun: Past
       flows.set(key, f);
       return f.send(d.data);
     }
+    if (d.port === 53 && vpnDns) {
+      // Raman Fox: DNS to a server of the app's own: the VPN takes no UDP to 53, so it's asked over HTTPS through it
+      // (each question on its own: no flow kept), never the network's DNS
+      return void vpnDns(d.data).then((a) => a && toClient(d.host, d.port, a), () => {});
+    }
     if (!udpPortOk(d.port)) {
-      // QUIC (browsers then use TCP) or a port the VPN refused lately: dropped, and looked at again after a while
+      // QUIC (browsers then use TCP) or a port the VPN refused lately: dropped, and looked at again after a while.
+      // Raman Fox: QUIC's first packets are turned back at once (quicRefusal), not dropped, so the browser goes over
+      // TCP without waiting on them
       const at = Date.now();
-      return void flows.set(key, { at, retryAt: at + RETRY_MS, close: () => flows.delete(key), send: () => {} });
+      const refuse = QUIC.has(d.port) ? (data: Buffer) => void ((r) => r && toClient(d.host, d.port, r))(quicRefusal(data)) : () => {};
+      refuse(d.data);
+      return void flows.set(key, { at, retryAt: at + RETRY_MS, close: () => flows.delete(key), send: refuse });
     }
     const f = vpnFlow(conn, d.host, d.port, (data) => toClient(d.host, d.port, data), (failed) => {
       if (flows.get(key) !== f) return;

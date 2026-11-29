@@ -358,11 +358,11 @@ export const wantOf = (v: Verdict): Via | null => (v === "open" ? "direct" : v =
 
 // ── Keeping the lists new
 
-let via: { host: string; port: number } | null = null; // the proxy, to get them through the VPN
+let via: { host: string; port: number; login?: { username: string; password: string } } | null = null; // the proxy, to get them through the VPN
 const refreshing = new Map<Country, Promise<void>>(); // each country's refresh, kept an hour once it's done
 
 /** Where the proxy listens: new lists are got through it (proxy.ts sets this as it starts). */
-export function listsVia(proxy: { host: string; port: number } | null): void {
+export function listsVia(proxy: { host: string; port: number; login?: { username: string; password: string } } | null): void {
   via = proxy;
 }
 

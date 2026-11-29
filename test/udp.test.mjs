@@ -10,7 +10,7 @@ import os from "node:os";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync } from "node:fs";
-import { varint, readVarint, capsule, takeCapsules, parseUdpRequest, udpReply } from "../dist/udp.js";
+import { varint, readVarint, capsule, takeCapsules, parseUdpRequest, udpReply, quicRefusal } from "../dist/udp.js";
 import { startProxy } from "../dist/proxy.js";
 import { useSplit } from "../dist/split.js";
 import { shouldRotate } from "../dist/guardian.js";
@@ -48,7 +48,11 @@ for (const [host, data] of [["1.2.3.4", "v4"], ["2001:db8:0:0:0:0:0:42", "v6"], 
 }
 assert.deepEqual([...udpReply("::1", 1, Buffer.alloc(0)).subarray(4, 20)], [...Array(15).fill(0), 1], "a short IPv6 address is written out whole");
 assert.equal(parseUdpRequest(Buffer.from([0, 0, 1, 1, 1, 2, 3, 4, 0, 53, 9])), null, "a fragment is refused");
-console.log("ok - UDP wire formats: varints, DATAGRAM capsules, SOCKS5 UDP headers");
+assert.equal(quicRefusal(Buffer.from([0x40, 1, 2, 3, 4, 5, 6, 7])), null, "a short-header packet isn't answered");
+assert.equal(quicRefusal(Buffer.from([0xc0, 0, 0, 0, 0, 0, 0])), null, "nor a Version Negotiation");
+assert.equal(quicRefusal(Buffer.from([0xc0, 0, 0, 0, 1, 30])), null, "nor a cut-off one");
+assert.equal(quicRefusal(Buffer.from("quic")), null, "nor what isn't QUIC");
+console.log("ok - UDP wire formats: varints, DATAGRAM capsules, SOCKS5 UDP headers, QUIC's refusal");
 
 // ── end to end
 const dir = mkdtempSync(path.join(os.tmpdir(), "foxhole-udp-"));
@@ -56,7 +60,7 @@ const key = path.join(dir, "k.pem");
 const cert = path.join(dir, "c.pem");
 execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", key, "-out", cert, "-days", "1", "-subj", "/CN=localhost"], { stdio: "ignore" });
 
-// Fake Fastly: connect-udp to port 53 is refused as Fastly does; any other port echoes each datagram back.
+// Fake Fastly: connect-udp to port 53 (and 123, NTP's) is refused as Fastly does; any other port echoes each datagram back.
 const opened = [];
 const server = http2.createSecureServer({ key: readFileSync(key), cert: readFileSync(cert), settings: { enableConnectProtocol: true } });
 server.on("stream", (stream, h) => {
@@ -68,7 +72,7 @@ server.on("stream", (stream, h) => {
     stream.respond({ ":status": 401, "x-fastly-proxy-auth-failed": "expired_token" });
     return stream.end("token expired\n");
   }
-  if (m[2] === "53") {
+  if (m[2] === "53" || m[2] === "123") {
     stream.respond({ ":status": 502, "proxy-status": "Fastly; error=destination_ip_prohibited" });
     return stream.end("Destination IP Prohibited");
   }
@@ -110,10 +114,11 @@ const relayAt = { address: [...rep.subarray(4, 8)].join("."), port: rep.readUInt
 assert.equal(relayAt.address, "127.0.0.1", "the relay is on the address the client reached");
 
 const app = dgram.createSocket("udp4");
+// (a datagram given as text: latin1, so a binary one goes as it is)
 await new Promise((r) => app.bind(0, "127.0.0.1", r));
 const replies = [];
 app.on("message", (m) => replies.push(parseUdpRequest(m)));
-const send = (host, port, text) => app.send(udpReply(host, port, Buffer.from(text)), relayAt.port, relayAt.address);
+const send = (host, port, text) => app.send(udpReply(host, port, Buffer.from(text, "latin1")), relayAt.port, relayAt.address);
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const until = async (f, ms = 3000) => {
   for (const end = Date.now() + ms; !f() && Date.now() < end; ) await wait(20);
@@ -131,13 +136,33 @@ assert.equal(opened.filter((o) => o.port === 3478).length, 1, "one stream per de
 assert.equal(opened[0].auth, "Bearer faketoken", "the proxy pass goes with it");
 
 send("1.2.3.4", 443, "quic");
-send("1.2.3.4", 53, "dns");
+send("1.2.3.4", 123, "ntp");
 await wait(300);
-send("1.2.3.4", 53, "dns again");
+send("1.2.3.4", 123, "ntp again");
+send("1.2.3.4", 53, "dns"); // Raman Fox: DNS goes as DNS over HTTPS (proxy.ts vpnDns), never to connect-udp: none here
 await wait(300);
 assert.ok(!opened.some((o) => o.port === 443), "QUIC isn't sent to the VPN");
-assert.equal(opened.filter((o) => o.port === 53).length, 1, "a port the VPN refused isn't asked about again");
-assert.equal(replies.length, 2, "and nothing comes back for either");
+assert.ok(!opened.some((o) => o.port === 53), "nor DNS: it's asked over HTTPS");
+assert.equal(opened.filter((o) => o.port === 123).length, 1, "a port the VPN refused isn't asked about again");
+assert.equal(replies.length, 2, "and nothing comes back for any (a QUIC packet that isn't one isn't answered)");
+
+// Raman Fox: a QUIC Initial is turned back at once with a Version Negotiation offering no version a client speaks,
+// so Chrome goes over TCP without waiting (as the desktop's tun's REJECT does), each time it tries
+const dcid = Buffer.from("0123456789abcdef", "hex");
+const scid = Buffer.from("a1b2c3d4", "hex");
+const initial = Buffer.concat([Buffer.from([0xc3, 0, 0, 0, 1, dcid.length]), dcid, Buffer.from([scid.length]), scid, Buffer.alloc(1200 - 7 - 12, 0x55)]);
+send("142.250.1.1", 443, initial.toString("latin1"));
+assert.ok(await until(() => replies.length === 3), "QUIC's first packet gets an answer");
+const vn = replies[2].data;
+assert.deepEqual([replies[2].host, replies[2].port], ["142.250.1.1", 443], "from where it was sent");
+assert.ok((vn[0] & 0x80) === 0x80 && vn.readUInt32BE(1) === 0, "a Version Negotiation packet (long header, version 0)");
+assert.deepEqual(vn.subarray(5, 6 + scid.length), Buffer.concat([Buffer.from([scid.length]), scid]), "to the client's own connection ID");
+assert.deepEqual(vn.subarray(6 + scid.length, 7 + scid.length + dcid.length), Buffer.concat([Buffer.from([dcid.length]), dcid]), "from the one it gave the server");
+assert.deepEqual([...vn.subarray(-4)], [0x1a, 0x2a, 0x3a, 0x4a], "offering a reserved version only");
+assert.ok(!opened.some((o) => o.port === 443), "still nothing sent to the VPN");
+send("142.250.1.1", 443, initial.toString("latin1")); // the browser's retry: answered too
+assert.ok(await until(() => replies.length === 4), "each try is answered");
+replies.length = 2;
 
 useSplit(() => ({ default: "vpn", rules: [{ match: "127.0.0.1", via: "direct" }] }));
 send("127.0.0.1", echo.address().port, "local");
@@ -199,5 +224,5 @@ echo.close();
 await proxy.close();
 await relayProxy.close();
 server.close();
-console.log("ok - UDP through the VPN: SOCKS5 UDP ASSOCIATE to connect-udp, QUIC and refused ports dropped, direct rules, a refused pass renewed, relay mode refused");
+console.log("ok - UDP through the VPN: SOCKS5 UDP ASSOCIATE to connect-udp, QUIC turned back, DNS not to connect-udp, refused ports dropped, direct rules, a refused pass renewed, relay mode refused");
 process.exit(0);

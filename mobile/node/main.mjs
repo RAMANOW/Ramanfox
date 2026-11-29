@@ -29,7 +29,7 @@ useFastlyFallback(); // where the network drops Fastly's addresses Mozilla's hos
 const ACTIONS = new Set([
   "update", "restartToUpdate",
   "state", "power", "connect", "disconnect", "retryOffline", "cancelOffline", "connectAnyway",
-  "setShare", "setLang", "setPort", "setLogin", "setRelay", "checkRelay", "closeRelayTest", "relaySetup", "openSettings", "openSplit", "appIcons", "traffic", "hideSite", "setCounting", "motionEnv", "setReduceMotion", "motionNoticeSeen", "setSplitDefault", "setSmart", "setPush", "setVpnDns", "checkSite", "shareOpen", "importCheck", "importSettings", "newsShown", "posts", "postImages", "postSeen", "postQr", "badgesSeen", "badgeClicked", "setNetRule", "addRule", "toggleRule", "removeRule",
+  "setShare", "setAppsProxy", "setLang", "setPort", "setLogin", "setRelay", "checkRelay", "closeRelayTest", "relaySetup", "openSettings", "openSplit", "appIcons", "traffic", "hideSite", "setCounting", "motionEnv", "setReduceMotion", "motionNoticeSeen", "setSplitDefault", "setSmart", "setPush", "setVpnDns", "checkSite", "shareOpen", "importCheck", "importSettings", "newsShown", "posts", "postImages", "postSeen", "postQr", "badgesSeen", "badgeClicked", "setNetRule", "addRule", "toggleRule", "removeRule",
   "setBlockList", "addBlockRule", "toggleBlockRule", "removeBlockRule", "setYoutubeAds",
   "logs", "copy", "copyLogs", "reloadList", "checkServers", "setSort",
   "addAccount", "useAccount", "removeAccount", "refreshAccounts", "avatars", "dismissLow", "retrySignIn", "checkEntitled", "tvWait", "tvFind", "tvSend", "showWifiName",
@@ -65,14 +65,15 @@ function vpnApps(split) {
 
 let vpn = null; // whole-system mode's session while Android's VPN is up: told when Android stops it
 /** Android's VPN for whole-system mode, as GlobalSession: it sends all apps' connections to the proxy (but this app's own, and split tunneling's direct apps). */
-function globalSession({ proxyPort }) {
+function globalSession({ proxyPort, proxyLogin }) {
   let exited = () => {};
   let apps = "";
   const up = async () => {
     apps = JSON.stringify(vpnApps(currentSplit()));
     await ask("vpnAllow"); // Android's question, the first time: answered however it ends (Phone.kt vpnAllow)
     // given up on, the controller's stop (vpnStop) keeps it from coming up after (FoxholeService tunnelOn)
-    await ask("vpnStart", { port: proxyPort, ...JSON.parse(apps) }, VPN_MS);
+    // Raman Fox: the tunnel signs in to the proxy with its login (controller.js INTERNAL_LOGIN), which no other app has
+    await ask("vpnStart", { port: proxyPort, ...(proxyLogin && { user: proxyLogin.username, pass: proxyLogin.password }), ...JSON.parse(apps) }, VPN_MS);
   };
   const session = {
     async start() {
@@ -91,7 +92,7 @@ function globalSession({ proxyPort }) {
       if (vpn === session && JSON.stringify(vpnApps(currentSplit())) !== apps) void up().catch((err) => log(`apps: ${err.message}`));
     },
     // through the proxy: this app's own connections don't go through its VPN
-    verifyExitIp: (relay) => publicIp({ host: "127.0.0.1", port: proxyPort }, 3, relay),
+    verifyExitIp: (relay) => publicIp({ host: "127.0.0.1", port: proxyPort, ...(proxyLogin && { login: proxyLogin }) }, 3, relay),
     exit(why) {
       vpn = null;
       exited(why);
@@ -225,9 +226,12 @@ function push() {
   const note = s.active
     ? JSON.stringify({
         // what's on: Android's VPN, or on its way (Android's question up, maybe), or, for a moment on the way off, the proxy
-        title: `${s.globalOn ? t`Whole system` : s.busy ? t`Connecting…` : t`Proxy`} · ${place(s.global ?? s.active)}`,
+        // Raman Fox: "Connected to Firefox's server · United States", the phone's whole traffic: no local proxy address
+        // shown (it's whole-system mode's own, controller.js #internal), but the one opened to other apps or devices
+        title: `${s.globalOn ? t`Connected to Firefox's server` : s.busy ? t`Connecting…` : t`Proxy`} · ${place(s.global ?? s.active)}`,
         text: s.lost === "cut" ? t`International internet cut off · reconnects by itself once it's back` : s.lost ? t`Offline · reconnects by itself once you're back online`
-          : moved ? t`Blocked on this network · ${place(moved)} works here` : s.proxy ? `${s.proxy.addr} · SOCKS5 + HTTP` : "",
+          : moved ? t`Blocked on this network · ${place(moved)} works here`
+          : s.proxy?.addr ? `${t`Whole system`} · ${t`Proxy for other apps`} ${s.proxy.addr}` : s.globalOn ? t`Whole system` : "",
         ...(moved && { switchTo: moved, switchLabel: t`Switch to ${place(moved)}` }),
       })
     : s.offline

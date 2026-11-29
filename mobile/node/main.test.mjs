@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 const here = dirname(fileURLToPath(import.meta.url));
 const dir = mkdtempSync(join(tmpdir(), "foxhole-core-"));
 copyFileSync(join(here, "main.mjs"), join(dir, "main.mjs")); // a copy: its imports resolve beside it
-for (const f of ["fa.js", "ru.js"]) copyFileSync(join(here, "../../gui/renderer", f), join(dir, f)); // as prepare.mjs has them
+for (const f of ["fa.js", "ru.js", "ckb.js"]) copyFileSync(join(here, "../../gui/renderer", f), join(dir, f)); // as prepare.mjs has them (Raman Fox: ckb.js too)
 symlinkSync(join(here, "../../dist"), join(dir, "dist"));
 writeFileSync(join(dir, "package.json"), '{ "type": "module" }');
 writeFileSync(join(dir, "updater.js"), "export class Updater { start() {} state() { return null; } }");
@@ -94,7 +94,7 @@ export class Controller extends EventEmitter {
   }
   state() {
     return { globalError: this.#globalError, auth: this.#auth, signed: this.#signed, active: this.#active, global: this.#global ? this.#active : null, globalOn: !!this.#global, busy: this.#busy, connecting: this.#connecting,
-      relayOn: false, proxy: this.#active ? { addr: "127.0.0.1:1080" } : null, countries: [{ code: "DE", name: "Germany" }, { code: "US", name: "United States" }], message: this.#message };
+      relayOn: false, proxy: this.#active ? { addr: "", shared: false, internal: true } : null, settings: { lang: "en" }, countries: [{ code: "DE", name: "Germany" }, { code: "US", name: "United States" }], message: this.#message };
   }
 }`);
 
@@ -150,7 +150,9 @@ try {
   await settle();
   assert.deepEqual(vpn, ["vpnStart"]);
   assert.equal((await act("state")).globalOn, true);
-  assert.deepEqual(notes, ["Whole system · Germany"]);
+  assert.deepEqual(notes, ["Connected to Firefox's server · Germany"]);
+  // Raman Fox 2.0.1: the phone's own proxy isn't shown: no local address in the notification
+  assert.equal(texts.at(-1), "Whole system", "the notification's line names no local proxy");
   // and there's no mode to pick (the screens have no switch)
   assert.deepEqual(await act("toggleGlobal"), { error: "no such action: toggleGlobal" });
   assert.equal((await act("state")).globalOn, true);
@@ -170,7 +172,7 @@ try {
   assert.ok(notes.slice(from).includes("Connecting… · Germany [Resume]"));
   assert.ok(!notes.slice(from).includes("off"));
   assert.deepEqual(vpn, ["vpnStart", "vpnStop", "vpnStart"]);
-  assert.equal(notes.at(-1), "Whole system · Germany");
+  assert.equal(notes.at(-1), "Connected to Firefox's server · Germany");
 
   // Paused, the app's power button resumes as the notification's Resume does, whole-system mode too; meanwhile the
   // state says paused
@@ -180,7 +182,7 @@ try {
   assert.equal(texts.at(-1), "Apps go direct until you resume");
   await act("power");
   await settle();
-  assert.equal(notes.at(-1), "Whole system · Germany");
+  assert.equal(notes.at(-1), "Connected to Firefox's server · Germany");
   assert.equal(vpn.at(-1), "vpnStart");
   assert.equal((await act("state")).paused, null);
 
@@ -189,7 +191,7 @@ try {
   await settle();
   await act("connect", "US");
   await settle();
-  assert.equal(notes.at(-1), "Whole system · United States");
+  assert.equal(notes.at(-1), "Connected to Firefox's server · United States");
 
   // Disconnect while paused: the notification goes
   out({ t: "pause" });
@@ -206,7 +208,7 @@ try {
   assert.equal(notes.at(-1), "Paused · Germany [Resume]");
   await act("power");
   await settle();
-  assert.equal(notes.at(-1), "Whole system · Germany");
+  assert.equal(notes.at(-1), "Connected to Firefox's server · Germany");
   await act("disconnect");
   await settle();
   assert.equal(notes.at(-1), "off");
@@ -214,7 +216,7 @@ try {
   // Quick Settings' tile (FoxholeTile.kt): connects as the power button does, the whole system
   out({ t: "tile" });
   await settle();
-  assert.equal(notes.at(-1), "Whole system · Germany");
+  assert.equal(notes.at(-1), "Connected to Firefox's server · Germany");
   // a network's rule pauses as the notification's Pause does, saying where; leaving it (or the tile) resumes
   await act("checkSite", "pause:Wi-Fi · Home");
   await settle();
@@ -223,7 +225,7 @@ try {
   assert.equal(await act("checkSite", "netPaused"), true);
   out({ t: "tile" });
   await settle();
-  assert.equal(notes.at(-1), "Whole system · Germany");
+  assert.equal(notes.at(-1), "Connected to Firefox's server · Germany");
   assert.equal(await act("checkSite", "netPaused"), false);
   out({ t: "disconnect" });
   await settle();
@@ -238,7 +240,7 @@ try {
   assert.equal(switches.at(-1), "US: Switch to United States");
   out({ t: "switch", code: "US" });
   await settle();
-  assert.equal(notes.at(-1), "Whole system · United States");
+  assert.equal(notes.at(-1), "Connected to Firefox's server · United States");
   assert.equal(switches.at(-1), null, "there: nothing offered");
   out({ t: "disconnect" });
   await settle();
@@ -354,7 +356,7 @@ try {
   assert.ok(Date.now() - since < 4000, "in its time");
   assert.deepEqual(vpn.slice(before), ["vpnStart", "vpnStop"], "undone");
   assert.equal(notes[from], "Connecting… · Germany");
-  assert.ok(!notes.slice(from).some((n) => n.startsWith("Whole system")), `never said on: ${notes.slice(from)}`);
+  assert.ok(!notes.slice(from).some((n) => n.startsWith("Connected to Firefox's server")), `never said on: ${notes.slice(from)}`);
   assert.equal(notes.at(-1), "off", "nor left connected without it");
   vpnHangs = false;
   await act("connect", "DE");

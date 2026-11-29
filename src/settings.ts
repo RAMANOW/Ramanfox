@@ -25,6 +25,7 @@ export interface Settings {
   countSites?: false; // Data's "Usage monitor" turned off for good (traffic.ts setCounting); on, no key
   blocker?: Blocker; // Shield (blocker.ts): the block lists on, YouTube's ads, the user's own rules; none: its defaults
   sort?: "free" | "name"; // how the Locations are listed (servercheck.ts sortLocations): Firefox's, free ones first, or by name; none: the quickest here first
+  appsProxy?: boolean; // Raman Fox (phone): the proxy open to other apps on this phone, at `port`; off: whole-system mode's alone (controller.js #internal)
   motion?: Motion; // Settings → Reduce Motion (motion.ts): the device as the apps first found it, the user's choice, the notice
 }
 
@@ -122,6 +123,7 @@ export function parseSettings(json: string): Settings {
     ...(parseBlocker(o.blocker) && { blocker: parseBlocker(o.blocker) }),
     ...(o.sort === "free" || o.sort === "name" ? { sort: o.sort } : {}),
     ...(parseMotion(o.motion) && { motion: parseMotion(o.motion) }),
+    ...(o.appsProxy === true && { appsProxy: true }),
   };
 }
 

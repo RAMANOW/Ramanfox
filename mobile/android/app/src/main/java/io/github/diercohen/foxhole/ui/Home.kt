@@ -839,6 +839,9 @@ private fun Cards(s: State, c: Country?, nav: Nav, m: HomeSize) {
     )
   }
   val inner = Modifier.fillMaxWidth()
+  // Raman Fox: the proxy's card only where it's open to other apps or devices (Settings); else it's whole-system
+  // mode's own, with nothing to set or copy: the phone's connections go straight to Firefox's servers
+  val proxyShown = s.settings.appsProxy || s.settings.share
   Column(Modifier.fillMaxWidth().padding(top = m.cardsTop), verticalArrangement = Arrangement.spacedBy(10.dp)) {
     androidx.compose.runtime.CompositionLocalProvider(LocalCardPad provides m.cardPad) {
       if (m.twoColumns) {
@@ -847,7 +850,7 @@ private fun Cards(s: State, c: Country?, nav: Nav, m: HomeSize) {
           shield(Modifier.weight(1f).fillMaxHeight())
           split(Modifier.weight(1f).fillMaxHeight())
         }
-        Row(Modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        if (proxyShown) Row(Modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
           proxy(Modifier.weight(1f).fillMaxHeight())
           Spacer(Modifier.weight(1f))
         }
@@ -855,7 +858,7 @@ private fun Cards(s: State, c: Country?, nav: Nav, m: HomeSize) {
         location(inner)
         shield(inner)
         split(inner)
-        proxy(inner)
+        if (proxyShown) proxy(inner)
       }
     }
   }

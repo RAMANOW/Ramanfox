@@ -9,8 +9,8 @@
 > Unofficial. Not affiliated with Mozilla. Your Mozilla account and its monthly data cap are your responsibility.
 
 Based on [Foxhole VPN](https://github.com/Diercohen/foxhole-vpn) by Diercohen (MIT License).
-Raman Fox 2.0.0 is Foxhole 2.0.0 (its native Android app) with its own name, icon, languages and update channel, and
-"DNS through the VPN"; the connection code is Foxhole's, unchanged.
+Raman Fox 2.0.1 is Foxhole 2.0.0 (its native Android app) with its own name, icon, languages and update channel,
+"DNS through the VPN", and 2.0.1's fixes for browsers and the local proxy (below).
 
 ## امکانات · Features
 
@@ -50,6 +50,18 @@ Raman Fox 2.0.0 is Foxhole 2.0.0 (its native Android app) with its own name, ico
   and the DNS location matches the VPN's IP. With it on, Save data's direct tries look a name up through the VPN too
   (DNS over HTTPS to Cloudflare through the tunnel: `src/proxy.ts` `vpnLookup`), so the internet provider's DNS sees
   neither. Direct sites (Iran's, your Direct rules) still use the network's own DNS, as direct traffic must.
+- **2.0.1, browsers on whole-system mode:** QUIC (HTTP/3, UDP to ports 443 and 80), which Firefox's servers don't
+  carry, is now turned back at once (`src/udp.ts` `quicRefusal`: a QUIC Version Negotiation offering no usable
+  version), as the desktop's tun rejects it, instead of being dropped in silence; Chrome then uses TCP straight away
+  where it waited before and could fail with `ERR_QUIC_PROTOCOL_ERROR`. An app's own DNS server over UDP (one not the
+  tun's) is answered by DNS over HTTPS through the VPN (`vpnDns`), never by the network; DNS over HTTPS keeps one
+  HTTP/2 connection through the tunnel, and with a tunnel that doesn't answer a site goes through the VPN by name
+  rather than ask the network's DNS.
+- **2.0.1, no visible local proxy:** whole-system mode's proxy is the app's own: at a port it picks, with a login made
+  anew each run that only the tunnel has, not shown anywhere (the notification reads «متصل به سرور فایرفاکس · …»).
+  Settings → "Proxy for other apps on this phone" (off by default) opens it at its port (1080) for other apps, as
+  before; "Share with devices on this network" works as before. Connections still go from the phone straight to
+  Firefox's (Mozilla's) servers.
 - The desktop apps and the CLI are still in the tree (Foxhole's), but only the Android app is built here. CI
   (`.github/workflows/release.yml`) builds it on every push to main, with Android's debug key; the release APK is that
   build signed with the Raman Fox key, which never goes to GitHub.

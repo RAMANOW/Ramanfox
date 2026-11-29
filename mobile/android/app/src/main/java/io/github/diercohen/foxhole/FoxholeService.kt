@@ -44,7 +44,8 @@ class FoxholeService : VpnService() {
         val (id, port) = intent.getIntExtra("id", 0) to intent.getIntExtra("port", 0)
         val skip = intent.getStringArrayListExtra("skip").orEmpty()
         val only = intent.getStringArrayListExtra("only").orEmpty()
-        thread { tunnelOn(id, port, skip, only) }
+        val login = intent.getStringExtra("user").orEmpty() to intent.getStringExtra("pass").orEmpty()
+        thread { tunnelOn(id, port, skip, only, login) }
       }
       PAUSE, RESUME, DISCONNECT -> Core.send("""{"t":"$action"}""") // the notification's buttons: the core does them
       SWITCH -> intent.getStringExtra("code")?.let { Core.send(JSONObject().put("t", "switch").put("code", it).toString()) }
@@ -69,7 +70,7 @@ class FoxholeService : VpnService() {
    * that's gone since is passed over.
    */
   @Synchronized
-  private fun tunnelOn(id: Int, port: Int, skip: List<String>, only: List<String>) {
+  private fun tunnelOn(id: Int, port: Int, skip: List<String>, only: List<String>, login: Pair<String, String>) {
     // turned off since it was asked (the core gave up on it, vpnOff): it doesn't come up after all, unknown to it
     if (id < stoppedAt) return Core.fail(id, "turned off meanwhile").also { idle() }
     try {
@@ -89,7 +90,7 @@ class FoxholeService : VpnService() {
       if (allowed == 0) for (pkg in skip + packageName) installed { builder.addDisallowedApplication(pkg) }
       if (Build.VERSION.SDK_INT >= 29) builder.setMetered(false) // as metered as the network under it (Android 10+)
       val fd = builder.establish() ?: error("Android didn't let Foxhole start its VPN") // shown as Raman Fox (Words.tr)
-      val config = File(filesDir, "tunnel.yml").apply { writeText(tunnelConfig(port)) }
+      val config = File(filesDir, "tunnel.yml").apply { writeText(tunnelConfig(port, login)) }
       // the tunnel uses the descriptor but leaves closing it to us (tunnelOff)
       if (!TProxyService.TProxyStartService(config.path, fd.fd)) {
         fd.close()
@@ -197,11 +198,12 @@ class FoxholeService : VpnService() {
     }
 
     /** Whole-system mode on, through the proxy on `port` (apps: see tunnelOn); answers the core's ask `id` once it's up (or not). */
-    fun vpnOn(ctx: Context, id: Int, port: Int, skip: ArrayList<String>, only: ArrayList<String>) =
+    fun vpnOn(ctx: Context, id: Int, port: Int, skip: ArrayList<String>, only: ArrayList<String>, user: String = "", pass: String = "") =
       ContextCompat.startForegroundService(
         ctx,
         Intent(ctx, FoxholeService::class.java).setAction(VPN_ON).putExtra("id", id).putExtra("port", port)
-          .putStringArrayListExtra("skip", skip).putStringArrayListExtra("only", only),
+          .putStringArrayListExtra("skip", skip).putStringArrayListExtra("only", only)
+          .putExtra("user", user).putExtra("pass", pass),
       )
 
     /** The core's last vpnStop (its ask's id): a start it asked for before that doesn't come up after it (tunnelOn). */
@@ -223,7 +225,7 @@ class FoxholeService : VpnService() {
      * closed Android's push connection after 20), which an app waiting for its messages is silent for longer than. The
      * VPN's own servers still close a silent one at 4.5 minutes (proxy.ts): this is for what goes direct.
      */
-    private fun tunnelConfig(port: Int) = """
+    private fun tunnelConfig(port: Int, login: Pair<String, String>) = """
       |tunnel:
       |  mtu: 8500
       |  ipv4: 198.18.0.1
@@ -232,6 +234,7 @@ class FoxholeService : VpnService() {
       |  address: 127.0.0.1
       |  port: $port
       |  udp: 'udp'
+      |${if (login.first.isNotEmpty()) "  username: '${login.first}'\n|  password: '${login.second}'" else "  # no login"}
       |mapdns:
       |  address: 198.18.0.2
       |  port: 53

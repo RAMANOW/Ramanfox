@@ -175,7 +175,7 @@ export const ipIn = (text: string, trace: boolean): string | null => {
  * mode tunnels that too). Tries `tries` times, 1.5s apart: the first check often
  * races a tunnel that's still coming up. Null if unreachable. `plain`: relay mode (over plain HTTP, from TRACE_HOST).
  */
-export async function publicIp(proxy?: { host: string; port: number }, tries = 3, plain = false): Promise<string | null> {
+export async function publicIp(proxy?: { host: string; port: number; login?: { username: string; password: string } }, tries = 3, plain = false): Promise<string | null> {
   for (let i = 1; ; i++) {
     const ip = await publicIpOnce(proxy, plain);
     if (ip || i >= tries) return ip;
@@ -183,7 +183,7 @@ export async function publicIp(proxy?: { host: string; port: number }, tries = 3
   }
 }
 
-async function publicIpOnce(proxy?: { host: string; port: number }, plain = false): Promise<string | null> {
+async function publicIpOnce(proxy?: { host: string; port: number; login?: { username: string; password: string } }, plain = false): Promise<string | null> {
   try {
     const [host, path] = plain ? [TRACE_HOST, "/cdn-cgi/trace"] : [IP_HOST, "/"];
     if (!proxy) {
@@ -194,7 +194,7 @@ async function publicIpOnce(proxy?: { host: string; port: number }, plain = fals
     // Plain-HTTP GET in absolute form: the proxy forwards it through the tunnel.
     const text = await new Promise<string>((resolve, reject) => {
       const req = http.get(
-        { host: proxy.host, port: proxy.port, path: `http://${host}${path}`, headers: { Host: host }, timeout: 8000 },
+        { host: proxy.host, port: proxy.port, path: `http://${host}${path}`, headers: { Host: host, ...(proxy.login && { "Proxy-Authorization": `Basic ${Buffer.from(`${proxy.login.username}:${proxy.login.password}`).toString("base64")}` }) }, timeout: 8000 },
         (res) => {
           let body = "";
           res.setEncoding("utf8");

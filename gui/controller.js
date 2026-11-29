@@ -1,6 +1,7 @@
 // The desktop app's state and actions, on the same modules as the TUI (src/tui.ts, which this
 // follows step by step): the main process owns them, the window shows state() and asks for actions.
 import { EventEmitter } from "node:events";
+import { randomBytes } from "node:crypto";
 import { hostname } from "node:os";
 import { readFile } from "node:fs/promises";
 import { findAccount, openBrowser, macApp } from "./dist/profile.js";
@@ -76,6 +77,14 @@ const runsOutView = (u) => {
 
 /** Two accounts' emails are the same one (Mozilla's are case-insensitive); an unknown one matches none. */
 const sameEmail = (a, b) => !!a && !!b && a.toLowerCase() === b.toLowerCase();
+
+/**
+ * Raman Fox: on a phone the proxy whole-system mode's tunnel hands every app's connections to is its own: unless
+ * Settings opens it to other apps on the phone (appsProxy) or to other devices (share), it listens at a port of its
+ * own choosing, asks this login (made anew each run, known only here and to the tunnel) of every client, and isn't
+ * shown anywhere. The connections still go from the phone straight to Firefox's (Mozilla's) servers.
+ */
+const INTERNAL_LOGIN = { username: `rf${randomBytes(6).toString("hex")}`, password: randomBytes(18).toString("base64url") };
 
 export class Controller extends EventEmitter {
   #copy; // puts text on the clipboard
@@ -1175,7 +1184,12 @@ export class Controller extends EventEmitter {
 
   /** The proxy into the VPN, once connected: for downloads (GitHub can be slow or blocked where the user is). */
   via() {
-    return this.#proxy && this.#active ? { host: dialHost(this.#host), port: this.#proxy.port } : undefined;
+    return this.#proxy && this.#active ? { host: dialHost(this.#host), port: this.#proxy.port, ...(this.#internal() && { login: INTERNAL_LOGIN }) } : undefined;
+  }
+
+  /** Raman Fox: the phone's proxy is whole-system mode's alone (INTERNAL_LOGIN): not shared with other devices, nor opened to other apps. */
+  #internal() {
+    return !!this.#android && !this.#settings.share && !this.#settings.appsProxy;
   }
 
   /**
@@ -1548,7 +1562,7 @@ export class Controller extends EventEmitter {
     try {
       if (this.#android) {
         this.#say("info", "going global… if Android asks, allow Foxhole's VPN");
-        session = this.#android.globalSession({ server, proxyHost: this.#host, proxyPort: this.#proxy.port });
+        session = this.#android.globalSession({ server, proxyHost: this.#host, proxyPort: this.#proxy.port, proxyLogin: INTERNAL_LOGIN });
       } else {
         this.#say("info", "preparing tun2socks…");
         const tun2socks = () => this.#tun2socks();
@@ -1667,6 +1681,11 @@ export class Controller extends EventEmitter {
 
   setShare(on) {
     return this.#changeSetting({ share: on === true });
+  }
+
+  /** Raman Fox (phone): the proxy open to other apps on this phone, at its port (Settings); off, the default: whole-system mode's alone. */
+  setAppsProxy(on) {
+    return this.#changeSetting({ appsProxy: on === true });
   }
 
   /** Settings → On this network: what joining `net` does from now on ("connect", "pause", or null for nothing). */
@@ -1876,7 +1895,7 @@ export class Controller extends EventEmitter {
         if (this.#listError) void this.reloadList();
       }
     }
-    if ("share" in patch || "port" in patch) {
+    if ("share" in patch || "port" in patch || "appsProxy" in patch) {
       this.#host = proxyHost(next);
       this.#port = next.port;
       this.#checkFirewall();
@@ -1955,9 +1974,16 @@ export class Controller extends EventEmitter {
 
   /** Starts the proxy on the current address, and remembers which that is. */
   #startProxy() {
-    this.#proxyAt = `${this.#host}:${this.#port}`;
-    // live: a change applies to the next client. A computer's window gets a port of its own (frameVia)
+    this.#proxyAt = this.#proxyWhere();
+    // live: a change applies to the next client. A computer's window gets a port of its own (frameVia). Raman Fox: a
+    // phone's, whole-system mode's alone, at a port of its own choosing, with its own login (#internal)
+    if (this.#internal()) return startProxy(this.#conn, "127.0.0.1", 0, () => INTERNAL_LOGIN, false);
     return startProxy(this.#conn, this.#host, this.#port, (address) => loginFor(this.#settings, address), !this.#android);
+  }
+
+  /** Where the proxy goes: its address and port, or (Raman Fox) the phone's own, at whatever port it got. */
+  #proxyWhere() {
+    return this.#internal() ? "internal" : `${this.#host}:${this.#port}`;
   }
 
   /** Moves a running proxy to the current address and port. Not in global mode: tun2socks is tied to the old one. */
@@ -1965,7 +1991,7 @@ export class Controller extends EventEmitter {
     if (!this.#proxy) return;
     if (this.#global) {
       // only a real change waits for global off (sharing switched on and back off isn't one)
-      this.#proxyStale = `${this.#host}:${this.#port}` !== this.#proxyAt;
+      this.#proxyStale = this.#proxyWhere() !== this.#proxyAt;
       // Android's whole-system mode is on as long as it's connected: there's no Proxy only to go to
       if (this.#proxyStale) this.#settingsNote = { tone: "warn", text: this.#android ? "Applies the next time you connect." : "Applies when whole-system mode is turned off." };
       return;
@@ -2607,7 +2633,8 @@ export class Controller extends EventEmitter {
       netChecking: this.#net === undefined,
       ip: this.#ip ?? null,
       ipChecking: this.#ip === undefined,
-      proxy: this.#active ? { addr: this.#proxyAddr(), shared: this.#host === "0.0.0.0" } : null,
+      // Raman Fox: the phone's own proxy (#internal) has no address to show: it's whole-system mode's alone
+      proxy: this.#active ? (this.#internal() ? { addr: "", shared: false, internal: true } : { addr: this.#proxyAddr(), shared: this.#host === "0.0.0.0" }) : null,
       splitSummary: splitSummary(sp),
       // the relay's auth key stays in the main process, out of the window; the id (it's in a URL) and whether a key is set are shown
       helper: ["linux", "darwin", "win32"].includes(process.platform) ? helperInstalled() : null, // null: no network helper here

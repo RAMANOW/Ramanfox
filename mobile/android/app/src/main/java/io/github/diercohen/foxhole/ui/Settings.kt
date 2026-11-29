@@ -147,8 +147,9 @@ fun ColumnScope.Settings(s: State, nav: Nav) {
     s.motion?.let { m -> Group(i++, key) { ReduceMotion(m) } }
     if (SHOW_NET && !tv) Group(i++, key) { Net(s) }
     val share = s.settings.share
+    Group(i++, key, line = false, bottom = 0.dp) { AppsProxy(s) } // Raman Fox: off by default
     Group(i++, key, line = false, bottom = 0.dp) { Share(s) }
-    Group(i++, key, line = !share, bottom = if (share) 0.dp else 18.dp) { Port(d) }
+    if (share || s.settings.appsProxy) Group(i++, key, line = !share, bottom = if (share) 0.dp else 18.dp) { Port(d) }
     if (share) Group(i++, key) { Login(d) }
     if (!tv) Group(i++, key) { Disguise(s, d) }
     RelayZone(Modifier.groupRise(i++, key)) {
@@ -237,6 +238,23 @@ private fun ColumnScope.Net(s: State) {
     Key(plain(w.t("""<span class="k">Other networks</span>{}""", "")), Modifier.fillMaxWidth().padding(bottom = 2.dp))
     for ((n, r) in others) ChipBtn("$n · ${if (r == "connect") w.t("Connect") else w.t("Pause")} ✕") { Client.fire("setNetRule", n, null) }
   }
+}
+
+/**
+ * Raman Fox: the proxy for other apps on this phone (the core's setAppsProxy). Off, the default: it's whole-system mode's
+ * alone, at a port of its own with a login of its own, and no other app finds it; on: at its port (Proxy port, below),
+ * for apps set to use a proxy (Telegram's, a browser's).
+ */
+@Composable
+private fun ColumnScope.AppsProxy(s: State) {
+  val w = LocalWords.current
+  val dev = deviceWord()
+  val on = s.settings.appsProxy
+  SwitchLine(
+    { IconLabel(R.drawable.ic_plug, w.t("Proxy for other apps on this {}", dev)) },
+    if (on) w.t("Apps set to use a proxy can use the VPN at {}.", "127.0.0.1:${s.settings.port}") else w.t("Off: only whole-system mode uses it, straight to Firefox's servers; no other app on this {} can reach it.", dev),
+    on, w.t("Proxy for other apps on this {}", dev),
+  ) { Client.fire("setAppsProxy", !on) }
 }
 
 /** Share with devices on this network (app.js renderSettings): its switch, and how another device uses it. */

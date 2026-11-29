@@ -116,7 +116,8 @@ data class TvWait(
   val error: String?,
 )
 
-@Immutable data class Proxy(val addr: String, val shared: Boolean)
+/** The proxy while connected. Raman Fox: `internal`, whole-system mode's own (no address to show: controller.js #internal). */
+@Immutable data class Proxy(val addr: String, val shared: Boolean, val internal: Boolean = false)
 
 @Immutable data class Relay(val deploymentId: String, val set: Boolean)
 
@@ -129,6 +130,7 @@ data class Settings(
   val relay: Relay?,
   val lang: String?,
   val sort: String = "speed", // how the Locations are listed (controller.js setSort): "speed" (the default), "free" or "name"
+  val appsProxy: Boolean = false, // Raman Fox: the proxy open to other apps on this phone (Settings); off, whole-system mode's alone
 )
 
 @Immutable data class ShareTg(val link: String, val qr: Qr?)
@@ -412,11 +414,12 @@ data class State(
         netChecking = o.optBoolean("netChecking"),
         ip = o.str("ip"),
         ipChecking = o.optBoolean("ipChecking"),
-        proxy = o.obj("proxy")?.let { Proxy(it.optString("addr"), it.optBoolean("shared")) },
+        proxy = o.obj("proxy")?.let { Proxy(it.optString("addr"), it.optBoolean("shared"), it.optBoolean("internal")) },
         splitSummary = o.str("splitSummary"),
         settings = Settings(
           st.optBoolean("share"), st.optInt("port", 1080), st.optString("username"), st.optString("password"),
           st.obj("relay")?.let { Relay(it.optString("deploymentId"), it.optBoolean("set")) }, st.str("lang"), st.str("sort") ?: "speed",
+          st.optBoolean("appsProxy"),
         ),
         lanIp = o.str("lanIp"),
         shareTg = o.obj("shareTg")?.let { ShareTg(it.optString("link"), Qr.of(it.obj("qr"))) },

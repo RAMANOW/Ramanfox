@@ -269,12 +269,15 @@ const EXE = IS_WIN ? ".exe" : "";
 
 /** How ensureTun2socks downloads: through foxhole's own proxy (the VPN: GitHub can be slow or blocked where the user is), with progress. */
 export interface DownloadVia {
-  proxy?: { host: string; port: number };
+  proxy?: { host: string; port: number; login?: ProxyLogin }; // login: the one the proxy asks (Raman Fox: a phone's own)
   say?: (msg: string) => void; // progress for the TUI's status line; without it the CLI prints one line
 }
 
 /** Opens a connection to host:port that isn't the local proxy's: Firefox VPN's own, while it's off (proxy.ts vpnTunnel). */
 export type Tunnel = (host: string, port: number) => Promise<Duplex>;
+
+/** A Proxy-Authorization header's value for `login` (HTTP Basic). Pure. */
+export const basicAuth = (login: ProxyLogin): string => `Basic ${Buffer.from(`${login.username}:${login.password}`).toString("base64")}`;
 
 /** GETs `url` over https through `proxy`'s HTTP CONNECT, or a tunnel it opens, when given; resolves with the response, redirects not followed. */
 export function httpsGet(url: string, proxy?: DownloadVia["proxy"] | Tunnel, headers: Record<string, string> = {}, signal?: AbortSignal): Promise<IncomingMessage> {
@@ -291,7 +294,7 @@ export function httpsGet(url: string, proxy?: DownloadVia["proxy"] | Tunnel, hea
     };
     if (!proxy) return request();
     if (typeof proxy === "function") return void proxy(u.hostname, Number(u.port || 443)).then(request, reject);
-    const tunnel = http.request({ host: proxy.host, port: proxy.port, method: "CONNECT", path: `${u.hostname}:${u.port || 443}`, timeout: 30_000, ...(signal && { signal }) });
+    const tunnel = http.request({ host: proxy.host, port: proxy.port, method: "CONNECT", path: `${u.hostname}:${u.port || 443}`, timeout: 30_000, ...(proxy.login && { headers: { "proxy-authorization": basicAuth(proxy.login) } }), ...(signal && { signal }) });
     tunnel.on("connect", (res, socket) => {
       if (res.statusCode === 200) return request(socket);
       socket.destroy();

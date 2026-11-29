@@ -1,5 +1,6 @@
 import net from "node:net";
 import tls from "node:tls";
+import http2 from "node:http2";
 import { createHash, timingSafeEqual } from "node:crypto";
 import dns from "node:dns";
 import { lookup } from "node:dns/promises";
@@ -787,13 +788,17 @@ function firstAnswer(s: net.Socket, ms: number): Promise<Buffer | null> {
 }
 
 // ── Raman Fox: DNS through the VPN (split.ts vpnDnsOn)
-// A site through the VPN is dialled by name, so Mozilla's server looks it up, at the exit. What's left to the network's
-// own DNS is save data's try of a site directly: that lookup is made through the VPN instead, as DNS over HTTPS to
-// DOH_HOST (Cloudflare's, one of OWN_HOSTS, always through the VPN), so it's answered near the exit as well. Its
-// answers are kept for their TTL (at least a minute, at most an hour); with no VPN tunnel (relay mode, not connected)
-// or no answer, the network's DNS is asked as before.
+// A site through the VPN is dialled by name, so Mozilla's server looks it up, at the exit (whole-system mode's tun
+// answers apps' lookups with stand-in addresses, hev's mapdns, and hands their connections over by name). What's left:
+// save data's try of a site directly, which needs an address, and an app that asks a DNS server of its own over UDP,
+// which the VPN doesn't carry (no UDP to port 53). Both are asked as DNS over HTTPS to DOH_HOST (Cloudflare's, one of
+// OWN_HOSTS, always through the VPN), on one HTTP/2 connection through the tunnel, kept while it's used, so they're
+// answered near the exit and the network's DNS never sees them. Save data's answers are kept for their TTL (at least a
+// minute, at most an hour). With no VPN tunnel (relay mode, not connected) save data asks the network's DNS, as
+// before; with one that doesn't answer, the site goes through the VPN (by name) rather than ask the network's DNS.
 const vpnAnswers = new Map<string, { ip: string | null; until: number }>();
-const vpnAsking = new Map<string, Promise<string | null>>();
+const vpnAsking = new Map<string, Promise<string | null | undefined>>();
+const DOH_MS = 4000;
 
 /** The A record of `name`, from a DNS-over-HTTPS JSON answer (application/dns-json), and its TTL in seconds. Pure. */
 export function dohAnswer(json: string): { ip: string | null; ttl: number } | null {
@@ -807,21 +812,25 @@ export function dohAnswer(json: string): { ip: string | null; ttl: number } | nu
   }
 }
 
-/** `name`'s address, looked up through the VPN (DNS over HTTPS); the network's DNS where that can't be done. */
-export async function vpnLookup(conn: Connection, name: string): Promise<string | null> {
+/**
+ * `name`'s address, looked up through the VPN (DNS over HTTPS): null if it has none; undefined if there's a tunnel but
+ * no answer came through it (then it goes through the VPN, not asked of the network's DNS). The network's DNS only
+ * where there's no tunnel to ask through.
+ */
+export async function vpnLookup(conn: Pick<Connection, "relay" | "server" | "currentPass">, name: string): Promise<string | null | undefined> {
   const key = name.toLowerCase();
   const kept = vpnAnswers.get(key);
   if (kept && kept.until > Date.now()) return kept.ip;
+  if (conn.relay || !conn.server) return lookup(key).then((a) => a.address, () => null); // no tunnel: as before
   let asking = vpnAsking.get(key);
   if (!asking) {
-    asking = dohOverVpn(conn, key)
-      .then(async (got) => {
-        if (got) {
-          if (vpnAnswers.size > 2000) vpnAnswers.clear();
-          vpnAnswers.set(key, { ip: got.ip, until: Date.now() + got.ttl * 1000 });
-          return got.ip;
-        }
-        return lookup(key).then((a) => a.address, () => null); // no tunnel, or no answer: as before
+    asking = dohAsk(conn as Connection, `/dns-query?name=${encodeURIComponent(key)}&type=A`, null, "application/dns-json")
+      .then((body) => {
+        const got = body && dohAnswer(body.toString("utf8"));
+        if (!got) return undefined;
+        if (vpnAnswers.size > 2000) vpnAnswers.clear();
+        vpnAnswers.set(key, { ip: got.ip, until: Date.now() + got.ttl * 1000 });
+        return got.ip;
       })
       .finally(() => vpnAsking.delete(key));
     vpnAsking.set(key, asking);
@@ -829,38 +838,86 @@ export async function vpnLookup(conn: Connection, name: string): Promise<string 
   return asking;
 }
 
-/** One DNS-over-HTTPS question for `name`'s A record, through the VPN tunnel to DOH_HOST; null if it can't be asked. */
-async function dohOverVpn(conn: Connection, name: string): Promise<{ ip: string | null; ttl: number } | null> {
-  if (conn.relay || !conn.server) return null;
-  const up = await dial(conn, { host: DOH_HOST, port: 443 }).catch(() => null);
-  if (!up) return null;
-  return new Promise((resolve) => {
-    let body = "";
-    const t = tls.connect({ socket: up, servername: DOH_HOST, ALPNProtocols: ["http/1.1"] });
-    const done = (v: { ip: string | null; ttl: number } | null) => {
-      clearTimeout(timer);
-      t.destroy();
-      up.destroy();
-      resolve(v);
-    };
-    const timer = setTimeout(() => done(null), 6000);
-    t.once("secureConnect", () =>
-      t.end(`GET /dns-query?name=${encodeURIComponent(name)}&type=A HTTP/1.1\r\nHost: ${DOH_HOST}\r\nAccept: application/dns-json\r\nConnection: close\r\n\r\n`),
-    );
-    t.setEncoding("utf8");
-    t.on("data", (d: string) => {
-      body += d;
-      if (body.length > 65536) done(null);
+/** A DNS question in its wire format, answered through the VPN by DNS over HTTPS (RFC 8484); null if it can't be. */
+export async function vpnDns(conn: Pick<Connection, "relay" | "server" | "currentPass">, query: Buffer): Promise<Buffer | null> {
+  if (conn.relay || !conn.server || query.length < 12 || query.length > 4096) return null;
+  const answer = await dohAsk(conn as Connection, "/dns-query", query, "application/dns-message");
+  // its ID is the question's (the server echoes it); anything shorter than a header isn't an answer
+  return answer && answer.length >= 12 && answer.readUInt16BE(0) === query.readUInt16BE(0) ? answer : null;
+}
+
+/** Closes the DNS-over-HTTPS connection (the proxy's closing). */
+export function closeDoh(): void {
+  doh?.session?.destroy();
+  doh = null;
+}
+
+let doh: { server: string; session?: http2.ClientHttp2Session; ready: Promise<http2.ClientHttp2Session | null> } | null = null;
+
+/** The HTTP/2 connection to DOH_HOST through the VPN tunnel, a new one if there's none (or only one by another server). */
+function dohSession(conn: Connection): Promise<http2.ClientHttp2Session | null> {
+  const server = conn.server ? `${conn.server.hostname} ${conn.server.ip ?? ""} ${conn.server.port}` : "";
+  if (doh && doh.server === server && !doh.session?.closed && !doh.session?.destroyed) return doh.ready;
+  doh?.session?.destroy();
+  const mine: NonNullable<typeof doh> = {
+    server,
+    ready: dial(conn, { host: DOH_HOST, port: 443 }).then(
+      (up) =>
+        up &&
+        new Promise<http2.ClientHttp2Session | null>((resolve) => {
+          const session = (mine.session = http2.connect(`https://${DOH_HOST}`, {
+            createConnection: () => tls.connect({ socket: up, servername: DOH_HOST, ALPNProtocols: ["h2"] }),
+          }));
+          const gone = () => {
+            if (doh === mine) doh = null;
+            resolve(null);
+          };
+          const timer = setTimeout(() => (session.destroy(), gone()), DOH_MS);
+          session.on("error", () => {}).once("close", gone).once("goaway", gone);
+          session.once("connect", () => (clearTimeout(timer), resolve(session)));
+          session.unref(); // an idle one never keeps the core running
+        }),
+      () => null,
+    ),
+  };
+  mine.ready.then((s) => void (!s && doh === mine && (doh = null)));
+  doh = mine;
+  return mine.ready;
+}
+
+/** One DNS-over-HTTPS request through the VPN (a GET, or a POST of `body`); its answer's body, or null. Once more on a new connection if the kept one fails. */
+async function dohAsk(conn: Connection, path: string, body: Buffer | null, type: string, again = true): Promise<Buffer | null> {
+  const session = await dohSession(conn);
+  if (!session) return null;
+  const got = await new Promise<Buffer | null | "lost">((resolve) => {
+    let req: http2.ClientHttp2Stream;
+    try {
+      req = session.request({
+        ":method": body ? "POST" : "GET",
+        ":path": path,
+        accept: type,
+        ...(body && { "content-type": type, "content-length": String(body.length) }),
+      });
+    } catch {
+      return resolve("lost");
+    }
+    const chunks: Buffer[] = [];
+    let size = 0;
+    let status = 0;
+    const timer = setTimeout(() => (req.close(), resolve(null)), DOH_MS);
+    req.on("response", (h) => (status = Number(h[":status"])));
+    req.on("data", (d: Buffer) => {
+      size += d.length;
+      if (size > 65536) return req.close();
+      chunks.push(d);
     });
-    t.once("end", () => {
-      const m = /^HTTP\/1\.[01] 200[^]*?\r\n\r\n([^]*)$/.exec(body);
-      if (!m) return done(null);
-      // chunked or not: the JSON object is the part between the first { and the last }
-      const j = m[1].slice(m[1].indexOf("{"), m[1].lastIndexOf("}") + 1);
-      done(dohAnswer(j));
-    });
-    t.once("error", () => done(null));
+    req.on("end", () => (clearTimeout(timer), resolve(status === 200 ? Buffer.concat(chunks) : null)));
+    req.on("error", () => (clearTimeout(timer), resolve(status ? null : "lost")));
+    req.end(body ?? undefined);
   });
+  if (got !== "lost") return got;
+  if (doh?.session === session) (doh = null), session.destroy();
+  return again ? dohAsk(conn, path, body, type, false) : null;
 }
 
 /** Save data: `target` direct if it opens that way with `hello`, else through the VPN. Sends `hello` either way. */
@@ -875,7 +932,10 @@ async function probe(conn: Connection, target: Target, site: string | undefined,
     // the lookup a direct connection makes: Iran's DNS answers a blocked name with its filter's address. Raman Fox: with
     // DNS through the VPN (the default) it's looked up there instead (vpnLookup), so the network's DNS doesn't see it;
     // a blocked site's then caught by its handshake, cut below, as one filtered by name already is
-    ip = vpnDnsOn() ? await vpnLookup(conn, target.host) : await lookup(target.host).then((a) => a.address, () => null);
+    // (no answer through the VPN: it goes through the VPN, nothing learned, the network's DNS not asked)
+    const found = vpnDnsOn() ? await vpnLookup(conn, target.host) : await lookup(target.host).then((a) => a.address, () => null);
+    if (found === undefined) return viaVpn();
+    ip = found;
     if (!ip || filterAddress(ip)) return learnBlocked(site), viaVpn();
   }
   if (!(await pastTun(ip))) return viaVpn(); // global mode, where direct can't get past the tun: nothing learned
@@ -1306,7 +1366,7 @@ async function handleSocks(socket: net.Socket, conn: Connection, greeting: Buffe
   if (target.udp) {
     // the relay carries only the web: as before UDP was carried at all, an app's UDP finds no way and it falls back
     if (conn.relay) return void socket.end(Buffer.from([SOCKS_VERSION, 0x07, 0x00, ATYP_IPV4, 0, 0, 0, 0, 0, 0]));
-    return udpAssociate(socket, conn, pastTun);
+    return udpAssociate(socket, conn, pastTun, (q) => vpnDns(conn, q)); // Raman Fox: an app's own DNS server, asked through the VPN
   }
   if (probing && target.host === PROBE.host && target.port === PROBE.port) return void ((probeSeen = true), socket.destroy());
   if (conn.relay) {
@@ -1481,7 +1541,8 @@ export async function startProxy(
             door.on("error", () => res(0)); // (and whatever it says once it's open: a connection of the window's, lost)
             door.listen(0, "127.0.0.1", () => res((door.address() as net.AddressInfo).port));
           });
-      listsVia({ host: host === "0.0.0.0" || host === "::" ? "127.0.0.1" : host, port: addr.port }); // smart's new lists come through the VPN
+      const selfLogin = login("127.0.0.1"); // Raman Fox: a phone's own proxy asks its login of this device too
+      listsVia({ host: host === "0.0.0.0" || host === "::" ? "127.0.0.1" : host, port: addr.port, ...(selfLogin && { login: selfLogin }) }); // smart's new lists come through the VPN
       const tunnel = (h: string, p: number) => ownTunnel(conn, { host: h, port: p });
       useTunnel(tunnel); // Mozilla's calls too, while it runs
       resolve({
@@ -1497,6 +1558,7 @@ export async function startProxy(
             for (const s of sockets) s.destroy();
             closeWarm();
             closeUdp();
+            closeDoh();
             saveTraffic(); // the closed connections' data is in now
           }),
         reset: () => {

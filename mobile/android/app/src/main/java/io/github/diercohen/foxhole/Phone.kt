@@ -65,7 +65,7 @@ object Phone {
           Core.answer(id, null)
         }
         "vpnAllow" -> main.post { vpnAllow(ctx, id) }
-        "vpnStart" -> FoxholeService.vpnOn(ctx, id, args.getInt("port"), strings(args, "skip"), strings(args, "only"))
+        "vpnStart" -> FoxholeService.vpnOn(ctx, id, args.getInt("port"), strings(args, "skip"), strings(args, "only"), args.optString("user"), args.optString("pass"))
         "apps" -> Core.answer(id, apps(ctx))
         "vpnStop" -> thread { // not on this thread, the core's way in: a start under way holds the tunnel till it's done
           FoxholeService.vpnOff(id)
