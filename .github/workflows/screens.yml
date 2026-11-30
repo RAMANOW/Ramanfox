@@ -29,6 +29,7 @@ jobs:
           cd android
           ./gradlew assembleDebug -Pstandin -Pabis=x86_64
           ls -la app/build/outputs/apk/debug/
+          ./gradlew --stop # its daemon's memory back for the emulator
       - name: Enable KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -42,6 +43,8 @@ jobs:
           arch: x86_64
           profile: pixel_6
           disable-animations: false
+          ram-size: 3072M
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -no-metrics
           script: bash .github/screens.sh
       - uses: actions/upload-artifact@v4
         if: always()
