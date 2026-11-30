@@ -121,7 +121,7 @@ data class Screen(val w: Dp, val h: Dp, val tv: Boolean) {
 val LocalScreen = staticCompositionLocalOf { Screen(412.dp, 915.dp, false) }
 
 /** The sheets (index.html's .sheet, and the Locations, a phone's sheet). */
-enum class SheetId { LOCATIONS, SPLIT, SHIELD, SETTINGS, DATA, LOGS, NEWS }
+enum class SheetId { LOCATIONS, SPLIT, SHIELD, SETTINGS, DATA, LOGS, NEWS, LEAK } // LEAK: Raman Fox 2.2.0's leak test (LeakTest.kt)
 
 /** The full-screen layers over the home screen that aren't a sheet nor a dialog. */
 enum class Layer {
@@ -577,6 +577,7 @@ private fun ColumnScope.Sheet(id: SheetId, s: State, nav: Nav) {
     SheetId.SETTINGS -> Settings(s, nav)
     SheetId.DATA -> Data(s, nav)
     SheetId.NEWS -> News(s, nav)
+    SheetId.LEAK -> LeakTest(s, nav)
   }
 }
 

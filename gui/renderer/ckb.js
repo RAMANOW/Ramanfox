@@ -2,6 +2,32 @@
 // most seen are here: anything missing is shown in Persian (fa.js foxholeTable merges FA under CKB), which Sorani
 // speakers in Iran read. A value goes where the Kurdish has {} (in their order) or {0}, {1}… (by number).
 globalThis.CKB = {
+  // Raman Fox 2.2.0: the leak test, favourite locations
+  "Check for leaks": "پشکنینی دزە",
+  "No leak": "بێ دزە",
+  "Leak found": "دزە دۆزرایەوە",
+  "Leak test": "تاقیکردنەوەی دزە",
+  "Recent": "دوایین",
+  "Remove {} from favourites": "لابردنی {} لە دڵخوازەکان",
+  "Add {} to favourites": "زیادکردنی {} بۆ دڵخوازەکان",
+  "What the internet sees while you're connected: your IP and DNS.": "ئەوەی ئینتەرنێت دەیبینێت کاتێک پەیوەستیت: IP و DNS ەکەت.",
+  "Connect first, then run the test.": "سەرەتا پەیوەست بە، پاشان تاقیکردنەوەکە بکە.",
+  "Testing…": "تاقیکردنەوە…",
+  "The connection changed: run the test again.": "پەیوەندییەکە گۆڕا: دووبارە تاقیکردنەوەکە بکە.",
+  "Run again": "دووبارە بیکە",
+  "Run the test": "دەستپێکردنی تاقیکردنەوە",
+  "Asked through the VPN from ipleak.net, Cloudflare and bash.ws. Nothing about you is sent.": "لە ڕێگەی VPN لە ipleak.net و Cloudflare و bash.ws دەپرسرێت. هیچ زانیارییەک دەربارەی تۆ نانێردرێت.",
+  "Couldn't run the test": "تاقیکردنەوەکە نەکرا",
+  "Your IP is in {} and your DNS servers are outside Iran.": "IP ەکەت لە {} یە و ڕاژەکارەکانی DNS ت لە دەرەوەی ئێرانن.",
+  "Your IP and DNS servers are outside Iran.": "IP و ڕاژەکارەکانی DNS ت لە دەرەوەی ئێرانن.",
+  "Your IP is in Iran": "IP ەکەت لە ئێرانە",
+  "Your IP isn't in {}": "IP ەکەت لە {} نییە",
+  "A DNS server in Iran looked up your sites": "ڕاژەکارێکی DNS لە ئێران ناونیشانی ماڵپەڕەکانتی دۆزیوەتەوە",
+  "The services didn't answer. Try again in a moment.": "خزمەتگوزارییەکان وەڵامیان نەدایەوە. کەمێکی تر دووبارە هەوڵ بدەوە.",
+  "Couldn't check DNS": "پشکنینی DNS نەکرا",
+  "Country": "وڵات",
+  "Connected to": "پەیوەست بە",
+  "DNS servers": "ڕاژەکارەکانی DNS",
   // Raman Fox 2.1.0: the home screen's map, Quick connect and locations
   "Quick connect": "پەیوەندیی خێرا",
   "Protected": "پارێزراو",

@@ -652,6 +652,13 @@ private fun Hero(s: State, nav: Nav, orbFocus: FocusRequester, toasting: Mutable
     // Locations' row does (the core's "connect", the same call).
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
       val ph = s.phase
+      // Raman Fox 2.2.0: the location connected to, kept as a recent one for the Locations card (Favourites.kt)
+      val context = LocalContext.current
+      val usedCode = if ((ph == Phase.ON || ph == Phase.GLOBAL) && s.lost == null) s.global ?: s.active else null
+      LaunchedEffect(usedCode) {
+        Favourites.init(context)
+        Favourites.used(usedCode)
+      }
       val c = s.country(s.connecting ?: s.global ?: s.active ?: s.paused?.code ?: s.selected)
       val (title, sub, label) = heroWords(s, ph, c, screen.tv)
       Box(Modifier.fillMaxWidth().glass(p)) {
@@ -662,6 +669,7 @@ private fun Hero(s: State, nav: Nav, orbFocus: FocusRequester, toasting: Mutable
             StateChip(s, ph)
             Box(Modifier.padding(top = 10.dp)) { Status(title, sub, screen) }
             ConnectedLine(s, ph)
+            LeakPill(s, ph, nav)
             QuickConnect(s, ph, label, orbFocus, Modifier.padding(top = 16.dp))
           }
         }
@@ -760,6 +768,38 @@ private fun rememberConnectedSince(s: State): Long? {
 }
 
 /**
+ * Raman Fox 2.2.0: under the state, while connected, a small pill that opens the leak test (LeakTest.kt): what the
+ * internet sees, IP and DNS. It changes nothing; the test runs only when asked for there.
+ */
+@Composable
+private fun LeakPill(s: State, ph: Phase, nav: Nav) {
+  val p = LocalPalette.current
+  val w = LocalWords.current
+  val on = (ph == Phase.ON || ph == Phase.GLOBAL) && s.lost == null && (s.global ?: s.active) != null
+  if (!on) return
+  val last = LeakTestRun.result
+  val (tint, word) = when {
+    last == null || last.code != (s.global ?: s.active) -> Kurdistan.gold to w.t("Check for leaks")
+    last.status == "ok" -> Kurdistan.greenLight to w.t("No leak")
+    last.status == "leak" -> Color(0xFFFF5A5E) to w.t("Leak found")
+    else -> Kurdistan.gold to w.t("Check for leaks")
+  }
+  val shape = RoundedCornerShape(999.dp)
+  Row(
+    Modifier.padding(top = 10.dp).height(34.dp)
+      .tap(999.dp, pressed = 0.97f, label = w.t("Leak test")) { nav.open(SheetId.LEAK) }
+      .background(Color.White.copy(alpha = 0.05f), shape).insetShadow(shape, 0.dp, 0.dp, 1.dp, tint.copy(alpha = 0.45f))
+      .padding(horizontal = 14.dp),
+    verticalAlignment = Alignment.CenterVertically,
+    horizontalArrangement = Arrangement.spacedBy(7.dp),
+  ) {
+    Ico(R.drawable.ic_shield, size = 16.dp, tint = tint)
+    CssText(word, style = baseText().css(12.5f, 650, p.ink2, lineHeight = 1.2f), maxLines = 1)
+    Chevron()
+  }
+}
+
+/**
  * The big button (Raman Fox 2.1.0, in place of the orb on the home screen): Quick connect, Cancel while connecting,
  * Disconnect once connected. It does exactly what the orb did: the core's "power" when it can, focusable all along.
  */
@@ -809,7 +849,12 @@ private fun Places(s: State, nav: Nav) {
   val p = LocalPalette.current
   val w = LocalWords.current
   val fast = s.country(FASTEST)
-  val few = s.countries.filter { it.code != RELAY && it.code != FASTEST && it.available }.take(5)
+  // Raman Fox 2.2.0: the favourites, then the recent ones, then the core's first (Favourites.kt homePlaces)
+  val context = LocalContext.current
+  remember { Favourites.init(context) }
+  val favs by Favourites.favourites.collectAsState()
+  val recent by Favourites.recent.collectAsState()
+  val few = homePlaces(s.countries.map { it.code to it.available }, favs, recent).mapNotNull { (code, why) -> s.country(code)?.let { it to why } }
   val count = s.countries.count { it.code != RELAY && it.code != FASTEST }
   Column(Modifier.fillMaxWidth().glass(p, 24.dp).padding(start = 8.dp, end = 8.dp, top = 12.dp, bottom = 8.dp)) {
     Row(Modifier.fillMaxWidth().padding(start = 8.dp, end = 4.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -830,7 +875,17 @@ private fun Places(s: State, nav: Nav) {
       Box(Modifier.fillMaxWidth().height(56.dp), contentAlignment = Alignment.Center) { Spinner(18.dp, Kurdistan.gold) }
     } else {
       if (fast != null) PlaceRow(FASTEST, fast.name, { FlagText(fastestLine(fast, s, w), baseText().css(11.5f, 400, p.ink3)) }, s.selected == FASTEST && (s.active != null || s.global != null), s.connecting == FASTEST)
-      for (c in few) PlaceRow(c.code, c.name, { Line(if (c.here?.blocked == true) w.t("Blocked on this network") else c.code, baseText().css(11.5f, 400, if (c.here?.blocked == true) BlockedText else p.ink3)) }, c.code == s.active || c.code == s.global, c.code == s.connecting)
+      for ((c, why) in few) {
+        val line = when {
+          c.here?.blocked == true -> w.t("Blocked on this network")
+          why == PlaceWhy.RECENT -> "${c.code} · ${w.t("Recent")}"
+          else -> c.code
+        }
+        PlaceRow(
+          c.code, c.name, { Line(line, baseText().css(11.5f, 400, if (c.here?.blocked == true) BlockedText else p.ink3)) },
+          c.code == s.active || c.code == s.global, c.code == s.connecting, star = c.code in favs,
+        )
+      }
       Row(
         Modifier.fillMaxWidth().height(48.dp).tap(14.dp, pressed = 0.985f, label = w.t("All locations")) { nav.open(SheetId.LOCATIONS) }.padding(horizontal = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -847,7 +902,7 @@ private fun Places(s: State, nav: Nav) {
 
 /** A location's row on the home screen: its flag, name and a line, the state at its end; a tap connects there. */
 @Composable
-private fun PlaceRow(code: String, name: String, line: @Composable () -> Unit, active: Boolean, connecting: Boolean) {
+private fun PlaceRow(code: String, name: String, line: @Composable () -> Unit, active: Boolean, connecting: Boolean, star: Boolean? = null) {
   val w = LocalWords.current
   val shape = RoundedCornerShape(16.dp)
   Row(
@@ -863,6 +918,7 @@ private fun PlaceRow(code: String, name: String, line: @Composable () -> Unit, a
       CssText(name, style = baseText().css(14f, 640), maxLines = 1, overflow = TextOverflow.Ellipsis)
       Box(Modifier.padding(top = 1.dp)) { line() }
     }
+    if (star != null) StarBtn(code, name, star)
     when {
       connecting -> Spinner(16.dp, Kurdistan.gold)
       active -> Box(Modifier.size(10.dp).boxShadow(CircleShape, 0.dp, 10.dp, 0.dp, Kurdistan.greenLight).background(Kurdistan.greenLight, CircleShape))

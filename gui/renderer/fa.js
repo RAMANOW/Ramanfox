@@ -5,6 +5,33 @@
 // Arrows: ← between Persian words or bold labels, which read right to left; → inside a run of English ones (System
 // Settings → Privacy & Security). Digits stay Latin, as the numbers the app shows are.
 globalThis.FA = {
+  // Raman Fox 2.2.0: the leak test, favourite locations
+  "Check for leaks": "بررسی نشت",
+  "No leak": "بدون نشت",
+  "Leak found": "نشت پیدا شد",
+  "Leak test": "تست نشت",
+  "Recent": "اخیر",
+  "Remove {} from favourites": "حذف {} از علاقه‌مندی‌ها",
+  "Add {} to favourites": "افزودن {} به علاقه‌مندی‌ها",
+  "What the internet sees while you're connected: your IP and DNS.": "آنچه اینترنت هنگام اتصال شما می‌بیند: IP و DNS شما.",
+  "Connect first, then run the test.": "اول وصل شوید، بعد تست را اجرا کنید.",
+  "Testing…": "در حال تست…",
+  "The connection changed: run the test again.": "اتصال عوض شد: تست را دوباره اجرا کنید.",
+  "Run again": "اجرای دوباره",
+  "Run the test": "اجرای تست",
+  "Asked through the VPN from ipleak.net, Cloudflare and bash.ws. Nothing about you is sent.": "از راه VPN از ipleak.net، Cloudflare و bash.ws پرسیده می‌شود. هیچ اطلاعاتی از شما فرستاده نمی‌شود.",
+  "Couldn't run the test": "تست انجام نشد",
+  "Your IP is in {} and your DNS servers are outside Iran.": "IP شما در {} است و سرورهای DNS شما بیرون از ایران هستند.",
+  "Your IP and DNS servers are outside Iran.": "IP و سرورهای DNS شما بیرون از ایران هستند.",
+  "Your IP is in Iran": "IP شما در ایران است",
+  "Your IP isn't in {}": "IP شما در {} نیست",
+  "A DNS server in Iran looked up your sites": "یک سرور DNS در ایران نشانی سایت‌های شما را پیدا کرده است",
+  "The services didn't answer. Try again in a moment.": "سرویس‌ها پاسخ ندادند. کمی بعد دوباره امتحان کنید.",
+  "Couldn't check DNS": "بررسی DNS ممکن نشد",
+  "Public IP": "IP عمومی",
+  "Country": "کشور",
+  "Connected to": "وصل به",
+  "DNS servers": "سرورهای DNS",
   // Raman Fox 2.1.0: the home screen's map, Quick connect and locations
   "Quick connect": "اتصال سریع",
   "Protected": "محافظت‌شده",

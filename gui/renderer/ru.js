@@ -4,6 +4,33 @@
 // value can only follow a word that leaves it in the form its own key has, so "this {}" is этот {} and never на этом {}.
 // Words of Google's pages stay in English, as the relay wizard's screenshots have them. gui/i18n.test.mjs checks this file.
 globalThis.RU = {
+  // Raman Fox 2.2.0: the leak test, favourite locations
+  "Check for leaks": "Проверить утечки",
+  "No leak": "Утечек нет",
+  "Leak found": "Найдена утечка",
+  "Leak test": "Проверка утечек",
+  "Recent": "Недавние",
+  "Remove {} from favourites": "Убрать {} из избранного",
+  "Add {} to favourites": "Добавить {} в избранное",
+  "What the internet sees while you're connected: your IP and DNS.": "Что видит интернет, пока вы подключены: ваш IP и DNS.",
+  "Connect first, then run the test.": "Сначала подключитесь, затем запустите проверку.",
+  "Testing…": "Проверка…",
+  "The connection changed: run the test again.": "Подключение изменилось: запустите проверку снова.",
+  "Run again": "Проверить снова",
+  "Run the test": "Запустить проверку",
+  "Asked through the VPN from ipleak.net, Cloudflare and bash.ws. Nothing about you is sent.": "Запросы идут через VPN к ipleak.net, Cloudflare и bash.ws. О вас ничего не отправляется.",
+  "Couldn't run the test": "Не удалось выполнить проверку",
+  "Your IP is in {} and your DNS servers are outside Iran.": "Страна вашего IP: {}; DNS-серверы вне Ирана.",
+  "Your IP and DNS servers are outside Iran.": "Ваш IP и DNS-серверы вне Ирана.",
+  "Your IP is in Iran": "Ваш IP в Иране",
+  "Your IP isn't in {}": "Страна вашего IP — не {}",
+  "A DNS server in Iran looked up your sites": "DNS-сервер в Иране искал адреса ваших сайтов",
+  "The services didn't answer. Try again in a moment.": "Сервисы не ответили. Попробуйте чуть позже.",
+  "Couldn't check DNS": "Не удалось проверить DNS",
+  "Public IP": "Публичный IP",
+  "Country": "Страна",
+  "Connected to": "Подключено к",
+  "DNS servers": "DNS-серверы",
   // Raman Fox 2.1.0: the home screen's map, Quick connect and locations
   "Quick connect": "Быстрое подключение",
   "Protected": "Защищено",

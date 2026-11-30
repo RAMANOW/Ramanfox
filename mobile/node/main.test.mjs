@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { copyFileSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import http from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -67,6 +68,7 @@ export class Controller extends EventEmitter {
     this.#busy = false; this.#connecting = null; this.#changed();
   }
   async cancelConnect() { this.#stop?.(); }
+  power() { return this.#connecting ? this.cancelConnect() : this.#active ? this.disconnect() : this.connect(); } // as controller.js's (a phone's off one is main.mjs connect())
   async disconnect() {
     if (this.#busy) return;
     if (this.#global) await this.#globalOff();
@@ -92,13 +94,29 @@ export class Controller extends EventEmitter {
     await session.stop();
     this.#busy = false; this.#changed();
   }
+  // Raman Fox 2.2.0: the proxy into the VPN (here the test's stand-in, LEAK_PROXY), for the leak test
+  via() { return this.#active ? { host: "127.0.0.1", port: Number(process.env.LEAK_PROXY), login: { username: "u", password: "p" } } : undefined; }
   state() {
     return { globalError: this.#globalError, auth: this.#auth, signed: this.#signed, active: this.#active, global: this.#global ? this.#active : null, globalOn: !!this.#global, busy: this.#busy, connecting: this.#connecting,
       relayOn: false, proxy: this.#active ? { addr: "", shared: false, internal: true } : null, settings: { lang: "en" }, countries: [{ code: "DE", name: "Germany" }, { code: "US", name: "United States" }], message: this.#message };
   }
 }`);
 
-const core = spawn(process.execPath, ["main.mjs", "3"], { cwd: dir, env: { ...process.env, HOME: dir, FOXHOLE_VPN_MS: "1500" }, stdio: ["ignore", "inherit", "inherit", "pipe"] });
+// Raman Fox 2.2.0: the leak test's services, as a proxy into "the VPN" answers them (HTTPS refused: plain HTTP after)
+const leakAsked = [];
+const leakProxy = http.createServer((req, res) => {
+  const u = new URL(req.url);
+  leakAsked.push(u.host);
+  if (req.headers["proxy-authorization"] !== `Basic ${Buffer.from("u:p").toString("base64")}`) return res.writeHead(407).end();
+  if (u.host === "ipleak.net") return res.end(JSON.stringify({ ip: "151.101.1.1", country_code: "DE", country_name: "Germany", as_number: 54113, isp_name: "Fastly" }));
+  if (u.host === "www.cloudflare.com") return res.end("ip=151.101.1.1\nloc=DE\n");
+  if (u.host === "bash.ws" && u.pathname === "/id") return res.end("feedc0de1234");
+  if (u.host === "bash.ws") return res.end(JSON.stringify([{ ip: "151.101.1.1", country: "de", type: "ip" }, { ip: "8.8.4.4", country: "de", country_name: "Germany", asn: "AS15169 Google", type: "dns" }]));
+  res.end("");
+});
+leakProxy.on("connect", (_req, socket) => socket.end("HTTP/1.1 403 Forbidden\r\n\r\n"));
+await new Promise((r) => leakProxy.listen(0, "127.0.0.1", r));
+const core = spawn(process.execPath, ["main.mjs", "3"], { cwd: dir, env: { ...process.env, HOME: dir, FOXHOLE_VPN_MS: "1500", LEAK_PROXY: String(leakProxy.address().port) }, stdio: ["ignore", "inherit", "inherit", "pipe"] });
 const app = core.stdio[3];
 const out = (m) => app.write(`${JSON.stringify(m)}\n`);
 const notes = []; // what the notification said, in order: its title (" [Resume]" when paused), or "off"
@@ -144,6 +162,9 @@ try {
   await hanging;
   assert.deepEqual(await act("state").then((s) => [s.active, s.connecting, s.busy]), [null, null, false]);
 
+  // Raman Fox 2.2.0: the leak test wants a connection
+  assert.deepEqual(await act("leakTest"), { error: "not connected" });
+
   // a connect goes on to whole-system mode by itself: Android has no Proxy only, on a phone as on a TV (the notification
   // says "Connecting…" while Android's VPN comes up, below)
   await act("connect", "DE");
@@ -156,6 +177,12 @@ try {
   // and there's no mode to pick (the screens have no switch)
   assert.deepEqual(await act("toggleGlobal"), { error: "no such action: toggleGlobal" });
   assert.equal((await act("state")).globalOn, true);
+  // Raman Fox 2.2.0: the leak test, through the VPN's proxy (via()), held to the location connected to
+  const leak = await act("leakTest");
+  assert.equal(leak.status, "ok", JSON.stringify(leak));
+  assert.equal(leak.expected, "DE");
+  assert.deepEqual(leak.dns.map((d) => d.ip), ["8.8.4.4"]);
+  assert.ok(leakAsked.includes("ipleak.net") && leakAsked.filter((h) => h.endsWith(".feedc0de1234.bash.ws")).length === 10, "asked through the proxy");
 
   // Pause: Android's VPN down, the notification straight to Paused: never gone, or its icon would go with it
   let from = notes.length;
@@ -361,8 +388,17 @@ try {
   vpnHangs = false;
   await act("connect", "DE");
   assert.equal((await act("state")).globalOn, true, "and the next goes on as ever");
-  console.log("main.mjs: a connect's Cancel, whole-system mode always, Pause and Resume, the tile, a network's pause, the location in use blocked and its Switch to…, disguise mode, the sign-in page and what covers it once the user's part is over, and Android's VPN not answering ok");
+  // Raman Fox 2.2.0: the Quick Settings tile's tap with the core running is the big button's own "power" (FoxholeTile.kt),
+  // its reply to no one (id -7): off, then on again, whole-system mode too
+  out({ t: "act", id: -7, name: "power", args: [] });
+  await settle();
+  assert.deepEqual(await act("state").then((s) => [s.active, s.globalOn]), [null, false], "the tile's tap: off");
+  out({ t: "act", id: -7, name: "power", args: [] });
+  await settle();
+  assert.deepEqual(await act("state").then((s) => [s.active, s.globalOn]), ["DE", true], "the tile's tap: on, the whole system");
+  console.log("main.mjs: a connect's Cancel, whole-system mode always, Pause and Resume, the tile, a network's pause, the location in use blocked and its Switch to…, disguise mode, the sign-in page and what covers it once the user's part is over, Android's VPN not answering, the leak test and the tile's power ok");
 } finally {
   core.kill();
+  leakProxy.close();
   rmSync(dir, { recursive: true, force: true });
 }

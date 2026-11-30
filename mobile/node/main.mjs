@@ -12,6 +12,7 @@ import { useFastlyFallback } from "./dist/dns.js";
 import { currentSplit, appOf } from "./dist/split.js";
 import { PageSignIn } from "./dist/fxalogin.js";
 import { log } from "./dist/log.js";
+import { leakTest, viaProxy } from "./dist/leaktest.js"; // Raman Fox 2.2.0: Home → Leak test
 import "./fa.js"; // foxholeCountry, foxholeWords: for Settings → Language (prepare.mjs copies them from gui/renderer)
 import "./ru.js";
 import "./ckb.js"; // Raman Fox: Kurdish Sorani (falls back to Persian)
@@ -35,6 +36,7 @@ const ACTIONS = new Set([
   "addAccount", "useAccount", "removeAccount", "refreshAccounts", "avatars", "dismissLow", "retrySignIn", "checkEntitled", "tvWait", "tvFind", "tvSend", "showWifiName",
   "trustCa", "untrustCa", "dismissTrust",
   "disguise", // the phone's own: Look like a calculator
+  "leakTest", // Raman Fox 2.2.0: the phone's own, Home → Leak test (leakTest() below)
 ]);
 
 const app = new net.Socket({ fd: Number(process.argv[2]), readable: true, writable: true });
@@ -289,6 +291,20 @@ async function resume(code) {
   await controller.connect(code ?? was.code, { again: () => resume(code) });
   await whole();
 }
+/**
+ * Raman Fox 2.2.0: Home → Leak test. While connected, what the internet sees (the IP, its country and network, and the
+ * DNS resolvers), asked through the VPN's own path: the local proxy the phone's apps go through (controller.via()),
+ * judged against the location connected to (src/leaktest.ts). Connections, DNS and the tunnel are left as they are.
+ */
+async function leak() {
+  const s = controller.state();
+  const via = controller.via();
+  if (!s.active || !via) throw new Error("not connected");
+  const code = s.global ?? s.active;
+  const expected = typeof code === "string" && /^[A-Z]{2}$/i.test(code) ? code.toUpperCase() : null; // the relay: no country to hold it to
+  return leakTest(viaProxy(via), expected);
+}
+
 controller.on("change", () => (timer ??= setTimeout(push, 50)));
 setInterval(() => shown && controller.emit("change"), 1000);
 let lines = [];
@@ -315,6 +331,7 @@ function handle(msg) {
           // paused from the notification: the power button, or a country picked, resumes as its Resume does
           if (paused && (msg.name === "power" || msg.name === "connect")) return resume(args[0]);
           if (msg.name === "disguise") return disguise(args[0]);
+          if (msg.name === "leakTest") return leak();
           if ((msg.name === "power" || msg.name === "connect") && !controller.state().active) return connect(args[0]);
           return controller[msg.name](...args);
         })

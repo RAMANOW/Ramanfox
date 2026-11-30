@@ -36,6 +36,8 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -94,6 +96,8 @@ fun ColumnScope.Locations(s: State, nav: Nav) {
   val p = LocalPalette.current
   val screen = LocalScreen.current
   val q = nav.search.trim().lowercase()
+  val context = LocalContext.current
+  remember { Favourites.init(context) } // Raman Fox 2.2.0: the stars (LocRow)
   // the relay first, set up or not; none on a TV (its apps don't trust relay mode's certificate: controller.js NO_RELAY)
   val relay = if (screen.tv) null
   else s.countries.firstOrNull { it.code == RELAY }?.let { Spot(it.code, it.name, it.en, it.locked, it.available) }
@@ -289,6 +293,11 @@ private fun LocRow(c: Spot, s: State, onClick: () -> Unit) {
       }
       Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
         for ((kind, text) in tiers(w, c)) Tier(text, kind)
+      }
+      // Raman Fox 2.2.0: a country's star, for the home screen's Locations card (Favourites.kt)
+      if (!relay && !c.intro && c.code != FASTEST) {
+        val favs by Favourites.favourites.collectAsState()
+        StarBtn(c.code, c.name, c.code in favs)
       }
       Box(Modifier.width(14.dp), contentAlignment = Alignment.Center) { StateDot(active, connecting) }
     }
@@ -631,4 +640,18 @@ private fun tipText(html: String, b: Color, em: Color): AnnotatedString = buildA
     n is El && n.tag == "em" -> withStyle(SpanStyle(fontWeight = FontWeight(650), color = em)) { append(plain(n.inner)) }
     else -> append(plain(n.html()))
   }
+}
+
+/**
+ * Raman Fox 2.2.0: a location's star, on its own row's end (here and on the home screen): starred, it's a favourite,
+ * first on the home screen's Locations card; tapped again, not. It doesn't connect (the row's own tap does).
+ */
+@Composable
+internal fun StarBtn(code: String, name: String, on: Boolean) {
+  val w = LocalWords.current
+  val p = LocalPalette.current
+  Box(
+    Modifier.size(34.dp).tap(999.dp, pressed = 0.9f, label = if (on) w.t("Remove {} from favourites", name) else w.t("Add {} to favourites", name)) { Favourites.toggle(code) },
+    contentAlignment = Alignment.Center,
+  ) { Ico(if (on) R.drawable.ic_star_fill else R.drawable.ic_star, size = 18.dp, tint = if (on) Kurdistan.gold else p.ink3) }
 }
