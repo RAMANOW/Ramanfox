@@ -4,6 +4,12 @@
 // value can only follow a word that leaves it in the form its own key has, so "this {}" is этот {} and never на этом {}.
 // Words of Google's pages stay in English, as the relay wizard's screenshots have them. gui/i18n.test.mjs checks this file.
 globalThis.RU = {
+  // Raman Fox 2.1.0: the home screen's map, Quick connect and locations
+  "Quick connect": "Быстрое подключение",
+  "Protected": "Защищено",
+  "Unprotected": "Не защищено",
+  "All locations": "Все локации",
+  "Connection time": "Время подключения",
   "DNS through the VPN": "DNS через VPN",
   "Sites through the VPN are looked up at its exit, in the country you're connected to, never by your internet provider; with Save data on, its direct tries are looked up through the VPN too. Direct sites still use your network's own DNS.": "Адреса сайтов, идущих через VPN, определяются на его выходе, в стране подключения, а не у вашего провайдера; с «Экономией трафика» её прямые попытки тоже определяются через VPN. Сайты напрямую по-прежнему используют DNS вашей сети.",
   "Based on Foxhole VPN by Diercohen (MIT License)": "Основано на Foxhole VPN от Diercohen (лицензия MIT)",

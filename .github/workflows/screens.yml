@@ -1,0 +1,51 @@
+# Raman Fox: screenshots of the native screens on an emulator, from the stand-in core (mobile/standin: fixed states,
+# never shipped). By hand only (Actions → Screens → Run workflow); it makes no release and signs nothing.
+name: Screens
+
+on:
+  workflow_dispatch:
+
+jobs:
+  screens:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+          cache: gradle
+      - run: npm ci
+      - name: Build the stand-in test build (debug, x86_64)
+        run: |
+          cd mobile
+          node scripts/prepare.mjs
+          cd android
+          ./gradlew assembleDebug -Pstandin -Pabis=x86_64
+          ls -la app/build/outputs/apk/debug/
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Screenshots
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          disable-animations: false
+          script: bash .github/screens.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: raman-fox-screens
+          path: screens/
+          if-no-files-found: warn

@@ -155,7 +155,7 @@ fun ColumnScope.Settings(s: State, nav: Nav) {
     RelayZone(Modifier.groupRise(i++, key)) {
       Group(0, key, line = false, rise = false) { RelayForm(s, nav, d) }
       if (!tv && (s.settings.relay != null || s.caOk == true)) {
-        val edge = Color(0x29C996FF)
+        val edge = Color(0x29F5C542)
         Box(Modifier.fillMaxWidth().drawBehind { drawLine(edge, Offset(0f, 0.5.dp.toPx()), Offset(size.width, 0.5.dp.toPx()), 1.dp.toPx()) })
         Group(0, key, line = false, rise = false) { Cert(s) }
       }
@@ -313,12 +313,12 @@ private fun CopyMini(text: String, label: String) {
 private fun Addr(addr: String, label: String) {
   val shape = RoundedCornerShape(14.dp)
   Row(
-    Modifier.fillMaxWidth().background(linear(135f, Color(0x1A2EF2B0), Color(0x0F45B6FF)), shape).insetShadow(shape, 0.dp, 0.dp, 1.dp, Color(0x3D2EF2B0))
+    Modifier.fillMaxWidth().background(linear(135f, Color(0x1A34B356), Color(0x0F3FB866)), shape).insetShadow(shape, 0.dp, 0.dp, 1.dp, Color(0x3D34B356))
       .padding(start = 14.dp, end = 10.dp, top = 10.dp, bottom = 10.dp),
     verticalAlignment = Alignment.CenterVertically,
     horizontalArrangement = Arrangement.spacedBy(10.dp),
   ) {
-    CssText(addr, Modifier.weight(1f), style = baseText().css(14f, 600, Color(0xFFB8FFE6)).copy(fontFamily = Mono, textDirection = androidx.compose.ui.text.style.TextDirection.Ltr))
+    CssText(addr, Modifier.weight(1f), style = baseText().css(14f, 600, Color(0xFFC2F0CF)).copy(fontFamily = Mono, textDirection = androidx.compose.ui.text.style.TextDirection.Ltr))
     CopyMini(addr, label)
   }
 }
@@ -471,10 +471,10 @@ private fun RelayZone(modifier: Modifier, content: @Composable ColumnScope.() ->
         radius = 50.dp.toPx()
         spread = (-26).dp.toPx()
         offset = Offset(0f, 22.dp.toPx())
-        color = Color(0xB39B4DFF)
+        color = Color(0xB3D9930B)
       }
       .background(ZONE, shape)
-      .insetShadow(shape, 0.dp, 0.dp, 1.dp, Color(0x3DC996FF))
+      .insetShadow(shape, 0.dp, 0.dp, 1.dp, Color(0x3DF5C542))
       .insetShadow(shape, 1.dp, 0.dp, 0.dp, Color.White.copy(alpha = 0.1f))
       .padding(horizontal = 18.dp),
     content = content,
@@ -485,9 +485,9 @@ private fun RelayZone(modifier: Modifier, content: @Composable ColumnScope.() ->
 private val ZONE = object : androidx.compose.ui.graphics.ShaderBrush() {
   override fun createShader(size: androidx.compose.ui.geometry.Size): android.graphics.Shader {
     val shaders = listOf(
-      radial(1f, 0f, Stop(Color(0x29FF6BD6)), Stop(Color.Transparent, 0.58f), rx = 1.2f, ry = 0.8f),
-      radial(0f, 1f, Stop(Color(0x3D7C5CFF)), Stop(Color.Transparent, 0.62f), rx = 1f, ry = 0.7f),
-      linear(160f, Stop(Color(0xFF2B1158)), Stop(Color(0xFF1B0B3A), 0.52f), Stop(Color(0xFF12072A))),
+      radial(1f, 0f, Stop(Color(0x29F2A30F)), Stop(Color.Transparent, 0.58f), rx = 1.2f, ry = 0.8f),
+      radial(0f, 1f, Stop(Color(0x3DE8A317)), Stop(Color.Transparent, 0.62f), rx = 1f, ry = 0.7f),
+      linear(160f, Stop(Color(0xFF3A1518)), Stop(Color(0xFF1E1416), 0.52f), Stop(Color(0xFF160E0F))),
     ).map { (it as androidx.compose.ui.graphics.ShaderBrush).createShader(size) }
     return android.graphics.ComposeShader(
       android.graphics.ComposeShader(shaders[2], shaders[1], android.graphics.PorterDuff.Mode.SRC_OVER),
@@ -759,7 +759,7 @@ private fun About(s: State, nav: Nav) {
         radius = 16.dp.toPx()
         spread = (-8).dp.toPx()
         offset = Offset(0f, 6.dp.toPx())
-        color = Color(0x59FF7A1A)
+        color = Color(0x59ED2024)
       },
     )
     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {

@@ -134,7 +134,7 @@ fun Title(html: String, look: BlockLook, modifier: Modifier = Modifier) {
     CssText(text, modifier, style = baseText().css(20f, 760).copy(textAlign = TextAlign.Center))
     return
   }
-  val brush = linear(92f, Stop(Color.White, 0.2f), Stop(Color(0xFFFFC79E), 0.6f), Stop(Color(0xFFFF8B6B)))
+  val brush = linear(92f, Stop(Color.White, 0.2f), Stop(Color(0xFFFFE08A), 0.6f), Stop(Color(0xFFFF6B6E)))
   CssText(
     text, modifier,
     style = baseText().css(if (screen.phone) 23f else 26f, 780, spacing = if (LocalType.current.rtl) 0f else -0.025f).copy(brush = brush, textAlign = TextAlign.Center),
@@ -147,7 +147,7 @@ fun ErrBox(text: String, modifier: Modifier = Modifier) {
   val shape = RoundedCornerShape(14.dp)
   CssText(
     text,
-    modifier.fillMaxWidth().background(Color(0x14FF5A76), shape).insetShadow(shape, 0.dp, 0.dp, 1.dp, Color(0x40FF5A76))
+    modifier.fillMaxWidth().background(Color(0x14FF5A5E), shape).insetShadow(shape, 0.dp, 0.dp, 1.dp, Color(0x40FF5A5E))
       .padding(horizontal = 14.dp, vertical = 12.dp),
     style = baseText().css(12.5f, color = Color(0xFFFFB3C0), lineHeight = 1.5f),
   )
@@ -209,7 +209,7 @@ fun Steps(items: List<String>, modifier: Modifier = Modifier, margin: Dp = 4.dp,
           Modifier.size(26.dp).boxShadow(shape, 6.dp, 16.dp, (-6).dp, if (relay) RelayColors.a else p.fox2)
             .background(if (relay) linear(135f, RelayColors.a, RelayColors.b) else linear(135f, p.fox, p.fox2), shape),
           contentAlignment = Alignment.Center,
-        ) { CssText("${i + 1}", style = baseText().css(12f, 800, Color.White, lineHeight = 1f)) }
+        ) { CssText("${i + 1}", style = baseText().css(12f, 800, if (relay) Color(0xFF1D1200) else Color.White, lineHeight = 1f)) }
         Rich(html, Modifier.weight(1f), style = baseText().css(13.5f, color = p.ink2, lineHeight = 1.55f), bold = p.ink, onTap = onTap)
       }
     }

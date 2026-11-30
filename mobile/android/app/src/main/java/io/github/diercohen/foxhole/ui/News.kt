@@ -79,8 +79,8 @@ import kotlin.math.max
 private val SITES = mapOf("youtube" to "YouTube", "aparat" to "Aparat")
 
 /** The fox's two colors, whichever the phase's are (style.css .news-card). */
-private val FOX = Color(0xFFFF7A1A)
-private val FOX2 = Color(0xFFFF3D6E)
+private val FOX = Color(0xFFED2024)
+private val FOX2 = Color(0xFFB3121A)
 
 /** A post's day ("2026-11-28") as the screens' language writes it (app.js postDay): Persian's by Iran's calendar, its digits Latin. */
 fun postDay(day: String, lang: String): String = try {
@@ -245,9 +245,9 @@ fun PostDialog(s: State, nav: Nav, first: FocusRequester) {
         // .kicker: News, and its day
         val rtl = LocalType.current.rtl
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-          Ico(R.drawable.ic_news, size = 15.dp, tint = Color(0xFFFFB27A))
+          Ico(R.drawable.ic_news, size = 15.dp, tint = Color(0xFFFF8F91))
           val news = w.t("News")
-          CssText(if (rtl) news else news.uppercase(), style = baseText().css(11f, 700, Color(0xFFFFB27A), lineHeight = 1.2f, spacing = if (rtl) 0f else 0.12f), maxLines = 1)
+          CssText(if (rtl) news else news.uppercase(), style = baseText().css(11f, 700, Color(0xFFFF8F91), lineHeight = 1.2f, spacing = if (rtl) 0f else 0.12f), maxLines = 1)
           CssText("· " + postDay(post.date, w.lang), style = baseText().css(11f, 600, p.ink3, lineHeight = 1.2f, spacing = if (rtl) 0f else 0.02f), maxLines = 1)
         }
         InPost(post) {
@@ -419,16 +419,16 @@ private fun Video(b: Block, poster: Drawable?, waiting: Boolean, site: String, t
   val watch = w.t("Watch on {}", site)
   Box(
     Modifier.padding(top = top.dp).fillMaxWidth().aspectRatio(16f / 9f).tap(12.dp, pressed = 0.99f, label = watch) { open(page) }
-      .clip(shape).background(Color(0xFF0B0912))
-      .background(radial(0.5f, 0.4f, Stop(Color(0x38FF7A1A)), Stop(Color(0x14FF3D6E), 0.45f), Stop(Color.Transparent, 0.75f), rx = 1.2f, ry = 0.9f))
+      .clip(shape).background(Color(0xFF0A0C0C))
+      .background(radial(0.5f, 0.4f, Stop(Color(0x38ED2024)), Stop(Color(0x14B3121A), 0.45f), Stop(Color.Transparent, 0.75f), rx = 1.2f, ry = 0.9f))
       .then(if (waiting) Modifier.shimmer() else Modifier).insetShadow(shape, 0.dp, 0.dp, 1.dp, p.line),
     contentAlignment = Alignment.Center,
   ) {
     if (poster != null) Pic(poster, Modifier.fillMaxSize())
-    Box(Modifier.fillMaxSize().background(linear(180f, Color(0x0D07060C), Color(0x7307060C))))
+    Box(Modifier.fillMaxSize().background(linear(180f, Color(0x0D08090A), Color(0x7308090A))))
     CssText(
       site,
-      Modifier.align(Alignment.TopStart).padding(10.dp).background(Color(0x9E07060C), RoundedCornerShape(999.dp)).padding(horizontal = 9.dp, vertical = 3.dp),
+      Modifier.align(Alignment.TopStart).padding(10.dp).background(Color(0x9E08090A), RoundedCornerShape(999.dp)).padding(horizontal = 9.dp, vertical = 3.dp),
       style = baseText().css(11f, 700, Color.White, spacing = 0.02f), maxLines = 1,
     )
     Box(
@@ -543,8 +543,8 @@ private fun PostRow(post: Post, onClick: () -> Unit) {
   val shape = RoundedCornerShape(16.dp)
   Row(
     Modifier.fillMaxWidth().tap(16.dp, pressed = 0.99f, onClick = onClick)
-      .background(if (post.fresh) Color(0x12FF7A1A) else Color.White.copy(alpha = 0.035f), shape)
-      .insetShadow(shape, 0.dp, 0.dp, 1.dp, if (post.fresh) Color(0x4DFF7A1A) else p.line)
+      .background(if (post.fresh) Color(0x12ED2024) else Color.White.copy(alpha = 0.035f), shape)
+      .insetShadow(shape, 0.dp, 0.dp, 1.dp, if (post.fresh) Color(0x4DED2024) else p.line)
       .padding(start = 16.dp, end = 12.dp, top = 13.dp, bottom = 13.dp),
     verticalAlignment = Alignment.CenterVertically,
     horizontalArrangement = Arrangement.spacedBy(12.dp),

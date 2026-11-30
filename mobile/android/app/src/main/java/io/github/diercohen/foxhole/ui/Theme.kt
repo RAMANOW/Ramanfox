@@ -74,22 +74,22 @@ import kotlin.math.sin
 @Stable
 class Palette(
   val unentitled: Boolean = false,
-  a1: androidx.compose.runtime.State<Color> = mutableStateOf(Color(0xFF8B5CFF)),
-  a2: androidx.compose.runtime.State<Color> = mutableStateOf(Color(0xFF45B6FF)),
+  a1: androidx.compose.runtime.State<Color> = mutableStateOf(Color(0xFFED2024)),
+  a2: androidx.compose.runtime.State<Color> = mutableStateOf(Color(0xFF6E7378)),
   onInk: androidx.compose.runtime.State<Color> = mutableStateOf(Color.White),
 ) {
   private val g1 = a1
   private val g2 = a2
   private val on = onInk
-  val bg = if (unentitled) Color(0xFF0C0507) else Color(0xFF07060C)
-  val ink = Color(0xFFF6F3FB)
-  val fox = if (unentitled) Color(0xFFC0182F) else Color(0xFFFF7A1A)
-  val fox2 = if (unentitled) Color(0xFF8E1024) else Color(0xFFFF3D6E)
-  val mint = if (unentitled) Color(0xFFE0384F) else Color(0xFF2EF2B0)
-  val sky = if (unentitled) Color(0xFFA3142A) else Color(0xFF45B6FF)
-  val violet = if (unentitled) Color(0xFF8E1024) else Color(0xFF8B5CFF)
-  val amber = if (unentitled) Color(0xFFD9364A) else Color(0xFFFFC247)
-  val rose = if (unentitled) Color(0xFFE0384F) else Color(0xFFFF5A76)
+  val bg = if (unentitled) Color(0xFF0C0507) else Color(0xFF08090A)
+  val ink = Color(0xFFF5F6F4)
+  val fox = if (unentitled) Color(0xFFC0182F) else Color(0xFFED2024)
+  val fox2 = if (unentitled) Color(0xFF8E1024) else Color(0xFFB3121A)
+  val mint = if (unentitled) Color(0xFFE0384F) else Color(0xFF34B356)
+  val sky = if (unentitled) Color(0xFFA3142A) else Color(0xFF3FB866)
+  val violet = if (unentitled) Color(0xFF8E1024) else Color(0xFFED2024)
+  val amber = if (unentitled) Color(0xFFD9364A) else Color(0xFFFEBD11)
+  val rose = if (unentitled) Color(0xFFE0384F) else Color(0xFFFF5A5E)
 
   /** The phase's two colors (body[data-phase]), gliding from one phase's to the next. */
   val a1: Color get() = g1.value
@@ -114,14 +114,14 @@ val LocalType = staticCompositionLocalOf { Type(FontFamily.Default, false) }
 
 /** The relay's purples, the window's .relay-zone and its buttons. */
 object RelayColors {
-  val a = Color(0xFFB76BFF)
-  val b = Color(0xFFFF6BD6)
-  val light = Color(0xFFE6B3FF)
-  val ink = Color(0xFFD9A0FF)
-  val text = Color(0xFFE6C2FF)
+  val a = Color(0xFFFEBD11)
+  val b = Color(0xFFF2A30F)
+  val light = Color(0xFFFFE08A)
+  val ink = Color(0xFFFFD866)
+  val text = Color(0xFFFFE7A3)
 }
 
-val MintText = Color(0xFF79FFCF)
+val MintText = Color(0xFF7EE09A)
 
 /** CSS's cubic-bezier(0.16, 1, 0.3, 1), the window's --out, and its --spring. */
 val Out = CubicBezierEasing(0.16f, 1f, 0.3f, 1f)
@@ -153,15 +153,18 @@ fun phasePalette(s: State?): Palette {
   val lost = s?.lost != null && ph != Phase.BUSY
   val unentitled = s?.entitled == false
   val relay = s?.relayOn == true
+  // Raman Fox 2.1.0: Kurdistan's colors. Not connected: its red with a neutral grey; connecting (and offline, waiting
+  // to reconnect): the sun's gold; connected (whole system, Android's way, or the proxy): its green; the relay: gold
+  // into green. The account without Firefox's VPN keeps its dark red.
   val (a1, a2, on) = when {
     unentitled -> Triple(Color(0xFFC0182F), Color(0xFF7A0F1F), Color.White)
-    lost -> Triple(Color(0xFFFFC247), Color(0xFFFF9F1A), Color(0xFF1D1200))
-    ph == Phase.BUSY -> Triple(Color(0xFFFFC247), Color(0xFFFF7A1A), Color(0xFF1D1200))
-    ph == Phase.ON && relay -> Triple(Color(0xFFB76BFF), Color(0xFFFF6BD6), Color(0xFF1A0326))
-    ph == Phase.GLOBAL && relay -> Triple(Color(0xFFD35CFF), Color(0xFF7C5CFF), Color.White)
-    ph == Phase.ON -> Triple(Color(0xFF2EF2B0), Color(0xFF45B6FF), Color(0xFF03150F))
-    ph == Phase.GLOBAL -> Triple(Color(0xFFFF8A2A), Color(0xFFFF3D6E), Color.White)
-    else -> Triple(Color(0xFF8B5CFF), Color(0xFF45B6FF), Color.White)
+    lost -> Triple(Color(0xFFFEBD11), Color(0xFFF2A30F), Color(0xFF1D1200))
+    ph == Phase.BUSY -> Triple(Color(0xFFFEBD11), Color(0xFFE39A0C), Color(0xFF1D1200))
+    ph == Phase.ON && relay -> Triple(Color(0xFFFEBD11), Color(0xFF34B356), Color(0xFF1D1200))
+    ph == Phase.GLOBAL && relay -> Triple(Color(0xFFFEBD11), Color(0xFF278E43), Color(0xFF1D1200))
+    ph == Phase.ON -> Triple(Color(0xFF34B356), Color(0xFF278E43), Color(0xFF03150F))
+    ph == Phase.GLOBAL -> Triple(Color(0xFF3FB866), Color(0xFF278E43), Color(0xFF03150F))
+    else -> Triple(Color(0xFFED2024), Color(0xFF6E7378), Color.White)
   }
   // with Reduce Motion a little quicker, eased out (style.css's still body)
   val glide = tween<Color>(1400, easing = Out)

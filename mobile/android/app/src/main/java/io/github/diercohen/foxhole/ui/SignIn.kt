@@ -225,7 +225,7 @@ fun SignInPage(nav: Nav) {
   Column(
     Modifier.fillMaxSize()
       .graphicsLayer { translationY = (1f - slide.value) * size.height }
-      .background(Color(0xFF100C1A))
+      .background(Color(0xFF0F1112))
       .pointerInput(Unit) { detectTapGestures { } }
       .windowInsetsPadding(WindowInsets.safeDrawing)
       .layer(nav, Layer.PAGE),
@@ -245,7 +245,7 @@ fun SignInPage(nav: Nav) {
           modifier = Modifier.fillMaxSize(),
           onRelease = { it.destroy() },
         )
-        if (loading) Box(Modifier.fillMaxSize().background(Color(0xFF07060C)), contentAlignment = Alignment.Center) { Spinner(36.dp, p.fox) }
+        if (loading) Box(Modifier.fillMaxSize().background(Color(0xFF08090A)), contentAlignment = Alignment.Center) { Spinner(36.dp, p.fox) }
       }
     }
   }
@@ -360,7 +360,7 @@ private fun OldWebView(old: Pair<String, Int?>, nav: Nav) {
   val (pkg, major) = old
   val app = WEBVIEWS[pkg] ?: pkg.ifEmpty { "WebView" }
   Column(
-    Modifier.fillMaxSize().background(Color(0xFF07060C)).scrolls(androidx.compose.foundation.rememberScrollState()).padding(28.dp),
+    Modifier.fillMaxSize().background(Color(0xFF08090A)).scrolls(androidx.compose.foundation.rememberScrollState()).padding(28.dp),
     verticalArrangement = Arrangement.spacedBy(18.dp, Alignment.CenterVertically),
   ) {
     CssText(w.t("Update {}", app), style = baseText().css(24f, 800, p.ink, lineHeight = 1.25f))

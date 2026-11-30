@@ -362,7 +362,7 @@ fun ColumnScope.UpdateDialog(s: State, nav: Nav) {
 // ── No internet ────────────────────────────────────────────────────────────────────────────
 
 /** The offline dialog's orb (style.css #offline-modal .lock-orb): amber. */
-private val AMBER_ORB = listOf(Color(0xFFFFE08A), Color(0xFFFFC14D), Color(0xFFFF9F1A))
+private val AMBER_ORB = listOf(Color(0xFFFFE08A), Color(0xFFFEBD11), Color(0xFFF2A30F))
 
 /**
  * No internet (#offline-modal): a connect waits for it, and goes on by itself once it's back (or Iran's international

@@ -121,8 +121,8 @@ fun DrawScope.focusRing(radius: Dp) {
   val band = 7.dp.toPx()
   val r = radius.toPx().coerceAtMost(minOf(size.width, size.height) / 2)
   // the band: box-shadow 0 0 0 7px, round the box
-  drawRoundRect(Color(0x59FF7A1A), Offset(-band / 2, -band / 2), Size(size.width + band, size.height + band), CornerRadius(r + band / 2), style = Stroke(band))
-  drawRoundRect(Color(0xFFFFD2A8), Offset(-o - w / 2, -o - w / 2), Size(size.width + 2 * o + w, size.height + 2 * o + w), CornerRadius(r + o + w / 2), style = Stroke(w))
+  drawRoundRect(Color(0x59ED2024), Offset(-band / 2, -band / 2), Size(size.width + band, size.height + band), CornerRadius(r + band / 2), style = Stroke(band))
+  drawRoundRect(Color(0xFFFFE08A), Offset(-o - w / 2, -o - w / 2), Size(size.width + 2 * o + w, size.height + 2 * o + w), CornerRadius(r + o + w / 2), style = Stroke(w))
 }
 
 /**
@@ -203,10 +203,10 @@ fun Flag(code: String?, size: Dp = 36.dp, active: Boolean = false, modifier: Mod
     modifier.size(size).boxShadow(CircleShape, 8.dp, 18.dp, (-8).dp, Color.Black.copy(alpha = 0.95f)).then(ring).clip(CircleShape)
       .background(
         when {
-          code == RELAY -> linear(135f, Stop(Color(0xFFD9A0FF)), Stop(Color(0xFF9B4DFF), 0.55f), Stop(Color(0xFFFF5AD8)))
+          code == RELAY -> linear(135f, Stop(Color(0xFFFFD866)), Stop(Color(0xFFD9930B), 0.55f), Stop(Color(0xFFF57F17)))
           code == FASTEST -> linear(135f, p.mint, p.sky) // the Fastest sort's colors (Locations.kt SortSeg)
-          res == null -> linear(135f, Color(0xFF2E2545), Color(0xFF171222))
-          else -> androidx.compose.ui.graphics.SolidColor(Color(0xFF1C1628))
+          res == null -> linear(135f, Color(0xFF2B2F31), Color(0xFF161819))
+          else -> androidx.compose.ui.graphics.SolidColor(Color(0xFF1B1E1F))
         },
       ),
     contentAlignment = Alignment.Center,
@@ -289,11 +289,11 @@ enum class TierKind { FREE, ON, RELAY, OFF, NEW, PAID, NONE }
 fun Tier(text: String, kind: TierKind, modifier: Modifier = Modifier) {
   val p = LocalPalette.current
   val (ink, bg, edge) = when (kind) {
-    TierKind.FREE -> if (p.unentitled) Triple(Color(0xFFFF8A99), Color(0x1AE0384F), Color(0x47E0384F)) else Triple(MintText, Color(0x1A2EF2B0), Color(0x3D2EF2B0))
-    TierKind.ON -> Triple(MintText, Color(0x1A2EF2B0), Color(0x3D2EF2B0))
-    TierKind.RELAY -> Triple(RelayColors.text, Color(0x1FB76BFF), Color(0x4DB76BFF))
+    TierKind.FREE -> if (p.unentitled) Triple(Color(0xFFFF8A99), Color(0x1AE0384F), Color(0x47E0384F)) else Triple(MintText, Color(0x1A34B356), Color(0x3D34B356))
+    TierKind.ON -> Triple(MintText, Color(0x1A34B356), Color(0x3D34B356))
+    TierKind.RELAY -> Triple(RelayColors.text, Color(0x1FFEBD11), Color(0x4DFEBD11))
     TierKind.OFF -> Triple(p.ink3, Color.White.copy(alpha = 0.05f), p.line2)
-    TierKind.NEW -> Triple(Color(0xFFFFB27A), Color(0xFF2A1810), Color(0x52FF7A1A))
+    TierKind.NEW -> Triple(Color(0xFFFF8F91), Color(0xFF2A1212), Color(0x52ED2024))
     TierKind.PAID, TierKind.NONE -> Triple(p.ink3, Color.Transparent, Color.Transparent)
   }
   val shape = RoundedCornerShape(999.dp)
@@ -512,6 +512,7 @@ fun Btn(
   val shape = RoundedCornerShape(radius)
   val ink = when {
     done -> Color(0xFF03150F)
+    primary && relay -> Color(0xFF1D1200) // Raman Fox 2.1.0: dark on the relay's gold
     primary -> Color.White
     else -> p.ink
   }

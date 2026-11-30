@@ -47,6 +47,9 @@ jobs:
       - name: Tests (core)
         run: npm test --if-present
         continue-on-error: true
+      - name: Tests (Kotlin unit tests of the screens' helpers)
+        run: cd mobile/android && ./gradlew testReleaseUnitTest
+        continue-on-error: true
       - uses: actions/upload-artifact@v4
         with:
           name: raman-fox-android

@@ -103,7 +103,7 @@ import kotlinx.coroutines.launch
 // The screens' frame: the backdrop, the home screen, a sheet over it (one at a time, as the window's), and Back.
 
 /** The status bar's glass, the title bar's and the navigation buttons' (style.css body.android::before, ::after). */
-val BAR = Color(0xF507060C)
+val BAR = Color(0xF508090A)
 
 /** The screen's measures and kind, for style.css's layouts. */
 @Stable
@@ -512,13 +512,13 @@ private fun Sheets(s: State, nav: Nav) {
   if (showing == null || (open == null && slide == 0f && fade == 0f && scrim == 0f)) return
   Box(
     Modifier.fillMaxSize().graphicsLayer { alpha = scrim }
-      .background(radial(0.7f, 0.5f, Stop(Color(0x5907060C)), Stop(Color(0x9907060C))))
+      .background(radial(0.7f, 0.5f, Stop(Color(0x5908090A)), Stop(Color(0x9908090A))))
       .then(if (open != null) Modifier.pointerInput(Unit) { detectTapGestures { nav.close() } } else Modifier),
   )
   val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
   val wide = showing == SheetId.LOGS
   val trap = Modifier.layer(nav, showing)
-  val bg = linear(160f, Color(0xFF221B32), Color(0xFF100D1A))
+  val bg = linear(160f, Color(0xFF222527), Color(0xFF0F1112))
   if (screen.phone) {
     val top = WindowInsets.safeDrawing.asPaddingValues().calculateTopPadding()
     val shape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp)

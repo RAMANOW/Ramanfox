@@ -216,13 +216,13 @@ fun Frame(
   val p = LocalPalette.current
   val shape = RoundedCornerShape(28.dp)
   Box(
-    Modifier.fillMaxSize().graphicsLayer { alpha = fade.value }.background(Color(0x8C07060C))
+    Modifier.fillMaxSize().graphicsLayer { alpha = fade.value }.background(Color(0x8C08090A))
       .then(if (open) Modifier.pointerInput(Unit) { detectTapGestures { } } else Modifier), // what's under it isn't tapped
   )
   BoxWithConstraints(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing), contentAlignment = Alignment.Center) {
     val bg: Brush = when (look) {
       // Firefox's VPN not turned on: dark red (style.css body[data-unentitled] .modal .box), solid over the backdrop
-      FrameLook.PLAIN -> if (p.unentitled) linear(160f, Color(0xFF361119), Color(0xFF15070B)) else linear(160f, Color(0xFF261E38), Color(0xFF110E1C))
+      FrameLook.PLAIN -> if (p.unentitled) linear(160f, Color(0xFF361119), Color(0xFF15070B)) else linear(160f, Color(0xFF26292B), Color(0xFF101213))
       FrameLook.RELAY -> RELAY_BOX
     }
     Column(
@@ -238,12 +238,12 @@ fun Frame(
         .shake(shake)
         .layer(nav, id, first)
         .then(
-          if (look == FrameLook.RELAY) Modifier.boxShadow(shape, 30.dp, 80.dp, (-30).dp, Color(0xCC9B4DFF))
+          if (look == FrameLook.RELAY) Modifier.boxShadow(shape, 30.dp, 80.dp, (-30).dp, Color(0xCCD9930B))
           else Modifier.boxShadow(shape, 40.dp, 90.dp, (-40).dp, Color.Black.copy(alpha = 0.85f)),
         )
         .background(bg, shape)
         .then(
-          if (look == FrameLook.RELAY) Modifier.insetShadow(shape, 0.dp, 0.dp, 1.dp, Color(0x47C996FF))
+          if (look == FrameLook.RELAY) Modifier.insetShadow(shape, 0.dp, 0.dp, 1.dp, Color(0x47F5C542))
           else Modifier.insetShadow(shape, 1.dp, 0.dp, 0.dp, Color.White.copy(alpha = 0.07f)).insetShadow(shape, 0.dp, 0.dp, 1.dp, Color.White.copy(alpha = 0.06f)).litEdge(p, shape),
         )
         .clip(shape)
@@ -264,9 +264,9 @@ fun Frame(
 private val RELAY_BOX = object : androidx.compose.ui.graphics.ShaderBrush() {
   override fun createShader(size: androidx.compose.ui.geometry.Size): android.graphics.Shader {
     val shaders = listOf(
-      radial(1f, 0f, Stop(Color(0x29FF6BD6)), Stop(Color.Transparent, 0.58f), rx = 1.2f, ry = 0.8f),
-      radial(0f, 1f, Stop(Color(0x3D7C5CFF)), Stop(Color.Transparent, 0.62f), rx = 1f, ry = 0.7f),
-      linear(160f, Color(0xEB2B1158), Color(0xF012072A)),
+      radial(1f, 0f, Stop(Color(0x29F2A30F)), Stop(Color.Transparent, 0.58f), rx = 1.2f, ry = 0.8f),
+      radial(0f, 1f, Stop(Color(0x3DE8A317)), Stop(Color.Transparent, 0.62f), rx = 1f, ry = 0.7f),
+      linear(160f, Color(0xEB3A1518), Color(0xF0160E0F)),
     ).map { (it as androidx.compose.ui.graphics.ShaderBrush).createShader(size) }
     return android.graphics.ComposeShader(
       android.graphics.ComposeShader(shaders[2], shaders[1], android.graphics.PorterDuff.Mode.SRC_OVER),
@@ -405,7 +405,7 @@ fun TvPair(e: El, s: State, relay: Boolean, look: BlockLook, onTap: (Tap) -> Uni
 /** The code to type (.tv-code): big, in mono, glowing; in line with the steps' words, or centered on a narrow screen. */
 @Composable
 private fun TvCode(code: String, narrow: Boolean, relay: Boolean) {
-  val glow = if (relay) Color(0xCCB76BFF) else Color(0x99FF7A1A)
+  val glow = if (relay) Color(0xCCFEBD11) else Color(0x99ED2024)
   CssText(
     code,
     Modifier.fillMaxWidth().padding(start = if (narrow) 0.dp else 38.dp),
@@ -426,13 +426,13 @@ private fun TvNet(e: El, relay: Boolean, onTap: (Tap) -> Unit) {
   val text = e.elements.firstOrNull { it.tag == "span" }?.inner ?: e.inner
   Row(
     Modifier.fillMaxWidth()
-      .background(if (relay) Color(0x0FB76BFF) else Color.White.copy(alpha = 0.04f), shape)
-      .insetShadow(shape, 0.dp, 0.dp, 1.dp, if (relay) Color(0x33C996FF) else p.line)
+      .background(if (relay) Color(0x0FFEBD11) else Color.White.copy(alpha = 0.04f), shape)
+      .insetShadow(shape, 0.dp, 0.dp, 1.dp, if (relay) Color(0x33F5C542) else p.line)
       .padding(horizontal = 12.dp, vertical = 10.dp),
     verticalAlignment = Alignment.CenterVertically,
     horizontalArrangement = Arrangement.spacedBy(10.dp),
   ) {
-    Ico(R.drawable.ic_wifi, size = 18.dp, tint = if (relay) Color(0xFFD9A0FF) else p.fox)
+    Ico(R.drawable.ic_wifi, size = 18.dp, tint = if (relay) Color(0xFFFFD866) else p.fox)
     Rich(text, Modifier.weight(1f), style = baseText().css(12.5f, color = if (warn) p.amber else p.ink2, lineHeight = 1.45f), bold = if (warn) Color.Unspecified else p.ink, onTap = onTap)
   }
 }
@@ -448,7 +448,7 @@ fun QrCode(qr: Qr, size: Dp, relay: Boolean = false, label: String? = null, radi
   val shape = RoundedCornerShape(radius)
   val text = label ?: if (relay) w.t("The QR code to send the relay with") else w.t("The QR code to sign in with")
   Canvas(
-    Modifier.size(size).then(if (glow) Modifier.boxShadow(shape, 14.dp, 50.dp, (-10).dp, if (relay) Color(0xB3B76BFF) else Color(0x73FF7A1A)) else Modifier)
+    Modifier.size(size).then(if (glow) Modifier.boxShadow(shape, 14.dp, 50.dp, (-10).dp, if (relay) Color(0xB3FEBD11) else Color(0x73ED2024)) else Modifier)
       .clip(shape).semantics { contentDescription = text },
   ) {
     drawRect(Color.White)
@@ -557,8 +557,8 @@ fun LockOrb(res: Int, relay: Boolean = false, colors: List<Color>? = null, glow:
   val p = LocalPalette.current
   val clock = LocalClock.current
   val shape = RoundedCornerShape(22.dp)
-  val fill = colors ?: if (relay) listOf(Color(0xFFE6B3FF), Color(0xFFB76BFF), Color(0xFFFF6BD6)) else listOf(p.amber, p.fox, p.fox2)
-  val lit = glow ?: if (relay) Color(0xFFB76BFF) else if (colors != null) colors[1] else p.fox
+  val fill = colors ?: if (relay) listOf(Color(0xFFFFE08A), Color(0xFFFEBD11), Color(0xFFF2A30F)) else listOf(p.amber, p.fox, p.fox2)
+  val lit = glow ?: if (relay) Color(0xFFFEBD11) else if (colors != null) colors[1] else p.fox
   Box(
     Modifier.padding(bottom = 2.dp).size(66.dp)
       .dropShadow(shape) {

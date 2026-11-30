@@ -240,7 +240,7 @@ private fun Smart(s: State, modifier: Modifier) {
   val dot = Modifier.size(36.dp).background(p.amber.copy(alpha = 0.12f), CircleShape)
   Column(
     modifier.fillMaxWidth().boxShadow(shape, 16.dp, 40.dp, (-26).dp, p.amber)
-      .background(linear(135f, p.amber.copy(alpha = 0.1f), Color(0xFFFF7A1A).copy(alpha = 0.06f)), shape)
+      .background(linear(135f, p.amber.copy(alpha = 0.1f), Color(0xFFED2024).copy(alpha = 0.06f)), shape)
       .insetShadow(shape, 0.dp, 0.dp, 1.dp, p.amber.copy(alpha = 0.2f))
       .padding(horizontal = 16.dp, vertical = 14.dp),
     verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -698,7 +698,7 @@ fun Via(text: String, vpn: Boolean, onClick: () -> Unit, ink: Color? = null, ton
       .boxShadow(shape, 0.dp, 16.dp, (-8).dp, c)
       .background(c.copy(alpha = 0.12f), shape).insetShadow(shape, 0.dp, 0.dp, 1.dp, c.copy(alpha = if (vpn) 0.3f else 0.32f))
       .padding(horizontal = 12.dp).wrapContentHeight(Alignment.CenterVertically),
-    style = baseText().css(11f, 800, ink ?: if (vpn) MintText else Color(0xFFFFD27A), lineHeight = 1.2f, spacing = if (rtl) 0f else 0.08f),
+    style = baseText().css(11f, 800, ink ?: if (vpn) MintText else Color(0xFFFFD866), lineHeight = 1.2f, spacing = if (rtl) 0f else 0.08f),
     maxLines = 1,
   )
 }

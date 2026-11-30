@@ -153,6 +153,7 @@ private class HomeSize(screen: Screen) {
   val twoColumns = !phone || screen.w >= 560.dp
   val toastTop = if (phone) 12.dp else 18.dp
   val toastSide = if (phone) 12.dp else 24.dp
+  val map = if (phone) 200.dp else 190.dp // Raman Fox 2.1.0: the map's height
 }
 
 @Composable
@@ -308,7 +309,7 @@ private fun Brand(phone: Boolean, word: Boolean, bounds: MutableState<Rect?>? = 
     if (word) {
       CssText(
         BRAND_LATIN, // Raman Fox: its name in the title bar (one Latin run, as Foxhole's was)
-        style = TextStyle(brush = linear(90f, Stop(Color.White), Stop(Color(0xFFFFD2B0), 0.55f), Stop(Color(0xFFFF9F6B))))
+        style = TextStyle(brush = linear(90f, Stop(Color.White), Stop(Color(0xFFFFE08A), 0.55f), Stop(Color(0xFFFEBD11))))
           .css(if (phone) 18f else 19f, 750, spacing = -0.02f, lineHeight = 1.2f),
       )
     }
@@ -332,7 +333,7 @@ private fun DataChip(s: State, phone: Boolean, words: Boolean, nav: Nav) {
       val rad = 15f * k
       drawCircle(Color.White.copy(alpha = 0.08f), rad, style = Stroke(sw))
       if (shown > 0.001f) {
-        val brush = if (p.unentitled) androidx.compose.ui.graphics.SolidColor(Color(0xFFE0384F)) else linear(135f, Color(0xFF2EF2B0), Color(0xFF45B6FF))
+        val brush = if (p.unentitled) androidx.compose.ui.graphics.SolidColor(Color(0xFFE0384F)) else linear(135f, Color(0xFF34B356), Color(0xFF3FB866))
         drawArc(brush, -90f, 360f * shown, false, Offset(center.x - rad, center.y - rad), Size(2 * rad, 2 * rad), style = Stroke(sw, cap = StrokeCap.Round))
       }
     }
@@ -432,7 +433,7 @@ private fun updateWords(up: Update, w: Words, get: String): String = when {
 private const val TIP_CLOSED = "updateTipClosed"
 
 /** The popover's ground, the arrow's too: solid, so where they meet doesn't show. */
-private val TIP_BG = Color(0xFF120E1D)
+private val TIP_BG = Color(0xFF111314)
 
 /** Its corners' radius: the arrow keeps clear of them (Radix's arrowPadding). */
 private val TIP_RADIUS = 16.dp
@@ -484,7 +485,7 @@ private fun UpdateTip(s: State, nav: Nav, pill: Rect?, toasting: Boolean, aside:
     ) { Ico(R.drawable.ic_up, size = 17.dp, tint = Color.White) }
     Column(Modifier.weight(1f, fill = false)) {
       CssText(title, style = baseText().css(13.5f, 700, p.ink, lineHeight = 1.3f))
-      CssText(action, style = baseText().css(12.5f, 650, Color(0xFFFFB27A), lineHeight = 1.3f).merge(TextStyle(fontFeatureSettings = "tnum")), maxLines = 1)
+      CssText(action, style = baseText().css(12.5f, 650, Color(0xFFFF8F91), lineHeight = 1.3f).merge(TextStyle(fontFeatureSettings = "tnum")), maxLines = 1)
     }
     Box(
       Modifier.size(36.dp).tap(12.dp, enabled = on, label = w.t("Close")) {
@@ -644,21 +645,229 @@ private fun Hero(s: State, nav: Nav, orbFocus: FocusRequester, toasting: Mutable
       val k = 0.985f + 0.015f * moved(rise.value)
       scaleX = k
       scaleY = k
-    }.glass(p),
+    },
   ) {
-    Column(Modifier.fillMaxWidth().padding(start = m.heroSide, end = m.heroSide, top = m.heroTop, bottom = m.heroBottom), horizontalAlignment = Alignment.CenterHorizontally) {
+    // Raman Fox 2.1.0 (UI only): the map with the pin, what's on, one big Quick connect, then the locations and the
+    // cards. The button does what the orb did (the core's "power", the same call), a location's row what the
+    // Locations' row does (the core's "connect", the same call).
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
       val ph = s.phase
       val c = s.country(s.connecting ?: s.global ?: s.active ?: s.paused?.code ?: s.selected)
       val (title, sub, label) = heroWords(s, ph, c, screen.tv)
-      Box(Modifier.padding(top = m.orbTop, bottom = m.orbBottom)) {
-        // connecting, it's a Cancel (main.mjs: power cancels it)
-        Orb(ph, s.lost != null && ph != Phase.BUSY, label, (ph != Phase.BUSY || s.cancellable) && s.signedIn, m.orb, orbFocus) { Client.fire("power") }
+      Box(Modifier.fillMaxWidth().glass(p)) {
+        Column(Modifier.fillMaxWidth().padding(start = 10.dp, end = 10.dp, top = 10.dp, bottom = 16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+          FlagStripe()
+          WorldMap(s, pinCode(c), Modifier.fillMaxWidth().padding(top = 8.dp).height(m.map))
+          Column(Modifier.fillMaxWidth().padding(start = m.heroSide - 4.dp, end = m.heroSide - 4.dp, top = 14.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            StateChip(s, ph)
+            Box(Modifier.padding(top = 10.dp)) { Status(title, sub, screen) }
+            ConnectedLine(s, ph)
+            QuickConnect(s, ph, label, orbFocus, Modifier.padding(top = 16.dp))
+          }
+        }
       }
-      Status(title, sub, screen)
-      // no mode switch (the window's #mode): Android has no Proxy only, connecting goes on to the whole system (main.mjs whole())
+      Places(s, nav)
       Cards(s, c, nav, m)
     }
     Toast(s, nav, Modifier.align(Alignment.TopCenter).padding(top = m.toastTop, start = m.toastSide, end = m.toastSide), toasting, orbFocus)
+  }
+}
+
+/** Kurdistan's flag as a thin band: red, white, green, the sun's gold at its middle. */
+@Composable
+private fun FlagStripe() {
+  Canvas(Modifier.fillMaxWidth().padding(horizontal = 6.dp).height(4.dp).clip(RoundedCornerShape(2.dp))) {
+    val third = size.width / 3f
+    drawRect(Kurdistan.red, Offset.Zero, Size(third, size.height))
+    drawRect(Kurdistan.white.copy(alpha = 0.92f), Offset(third, 0f), Size(third, size.height))
+    drawRect(Kurdistan.green, Offset(2 * third, 0f), Size(size.width - 2 * third, size.height))
+    drawCircle(Kurdistan.gold, size.height * 0.9f, center)
+  }
+}
+
+/** A small chip over the title: a dot and a word, in the state's color (not connected red, connecting gold, connected green). */
+@Composable
+private fun StateChip(s: State, ph: Phase) {
+  val w = LocalWords.current
+  val on = (ph == Phase.ON || ph == Phase.GLOBAL) && s.lost == null
+  val busy = ph == Phase.BUSY || s.lost != null
+  val color = when {
+    busy -> Kurdistan.gold
+    on -> Kurdistan.greenLight
+    else -> Color(0xFFFF5A5E)
+  }
+  val text = when {
+    ph == Phase.BUSY -> w.t("Connecting…")
+    on -> w.t("Protected")
+    else -> w.t("Unprotected")
+  }
+  val shape = RoundedCornerShape(999.dp)
+  Row(
+    Modifier.background(color.copy(alpha = 0.12f), shape).insetShadow(shape, 0.dp, 0.dp, 1.dp, color.copy(alpha = 0.45f))
+      .padding(horizontal = 12.dp, vertical = 5.dp),
+    verticalAlignment = Alignment.CenterVertically,
+    horizontalArrangement = Arrangement.spacedBy(7.dp),
+  ) {
+    Box(Modifier.size(8.dp).boxShadow(CircleShape, 0.dp, 8.dp, 0.dp, color).background(color, CircleShape))
+    CssText(text, style = baseText().css(12.5f, 700, color, lineHeight = 1.2f), maxLines = 1)
+  }
+}
+
+/** Connected: how long (since this app saw it connect, kept across its restarts) and the IP the core last saw. */
+@Composable
+private fun ConnectedLine(s: State, ph: Phase) {
+  val p = LocalPalette.current
+  val w = LocalWords.current
+  val since = rememberConnectedSince(s)
+  if (since == null) return
+  var now by remember { mutableStateOf(System.currentTimeMillis()) }
+  LaunchedEffect(since) {
+    while (true) {
+      now = System.currentTimeMillis()
+      delay(1000)
+    }
+  }
+  val secs = ((now - since) / 1000L).coerceAtLeast(0L)
+  val clock = String.format(java.util.Locale.US, "%02d:%02d:%02d", secs / 3600, (secs / 60) % 60, secs % 60)
+  val ip = s.ip
+  val line = if (ip != null) "${w.t("Connection time")} $clock · ${w.t("IP {}", ip)}" else "${w.t("Connection time")} $clock"
+  CssText(
+    line, Modifier.padding(top = 8.dp),
+    style = baseText().css(12.5f, 600, p.ink3).merge(TextStyle(fontFeatureSettings = "tnum", textAlign = TextAlign.Center)), maxLines = 1,
+  )
+}
+
+/** When the connection now shown came up, as this app saw it; null while not connected. */
+@Composable
+private fun rememberConnectedSince(s: State): Long? {
+  val context = LocalContext.current
+  val prefs = remember { context.getSharedPreferences("ramanfox_ui", Context.MODE_PRIVATE) }
+  val on = (s.phase == Phase.ON || s.phase == Phase.GLOBAL)
+  val code = s.global ?: s.active
+  val off = s.phase == Phase.OFF
+  var since by remember { mutableStateOf<Long?>(null) }
+  LaunchedEffect(on, code, off) {
+    if (!on || code == null) {
+      since = null
+      if (off) prefs.edit().remove("since").remove("sinceCode").apply()
+      return@LaunchedEffect
+    }
+    val kept = prefs.getLong("since", 0L)
+    since = if (kept > 0L && prefs.getString("sinceCode", null) == code) kept
+    else System.currentTimeMillis().also { prefs.edit().putLong("since", it).putString("sinceCode", code).apply() }
+  }
+  return since
+}
+
+/**
+ * The big button (Raman Fox 2.1.0, in place of the orb on the home screen): Quick connect, Cancel while connecting,
+ * Disconnect once connected. It does exactly what the orb did: the core's "power" when it can, focusable all along.
+ */
+@Composable
+private fun QuickConnect(s: State, ph: Phase, label: String, focus: FocusRequester, modifier: Modifier = Modifier) {
+  val w = LocalWords.current
+  val enabled = (ph != Phase.BUSY || s.cancellable) && s.signedIn
+  val on = ph == Phase.ON || ph == Phase.GLOBAL || s.lost != null
+  val busy = ph == Phase.BUSY
+  val quick = ph == Phase.OFF && s.paused == null && s.entitled != false && !s.restoring
+  val text = if (quick) w.t("Quick connect") else label
+  val shape = RoundedCornerShape(999.dp)
+  val ink = when {
+    busy -> Kurdistan.gold
+    on -> Color(0xFFFF6B6E)
+    else -> Color.White
+  }
+  Box(
+    modifier.fillMaxWidth().widthIn(max = 420.dp).height(58.dp)
+      .graphicsLayer { alpha = if (enabled) 1f else 0.55f }
+      .focusRequester(focus)
+      .tap(999.dp, pressed = if (enabled) 0.97f else 1f, label = text) { if (enabled) Client.fire("power") }
+      .then(
+        when {
+          busy -> Modifier.background(Kurdistan.gold.copy(alpha = 0.12f), shape).insetShadow(shape, 0.dp, 0.dp, 1.5.dp, Kurdistan.gold.copy(alpha = 0.8f))
+          on -> Modifier.background(Color.White.copy(alpha = 0.06f), shape).insetShadow(shape, 0.dp, 0.dp, 1.5.dp, Kurdistan.red.copy(alpha = 0.7f))
+          else -> Modifier.boxShadow(shape, 12.dp, 30.dp, (-12).dp, Kurdistan.green)
+            .background(linear(135f, Color(0xFF2FA350), Color(0xFF1F7537)), shape)
+            .insetShadow(shape, 1.dp, 0.dp, 0.dp, Color.White.copy(alpha = 0.3f))
+        },
+      ),
+    contentAlignment = Alignment.Center,
+  ) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+      if (busy) Spinner(18.dp, Kurdistan.gold) else Ico(R.drawable.ic_power, size = 20.dp, tint = ink)
+      CssText(text, style = baseText().css(16.5f, 750, ink, lineHeight = 1.2f), maxLines = 1)
+    }
+  }
+}
+
+/**
+ * The locations on the home screen (as NordVPN-style apps list them): "Fastest here" first, then the first few as the
+ * core lists them, a tap connecting there (the Locations' own call); the search and the rest in the Locations sheet.
+ */
+@Composable
+private fun Places(s: State, nav: Nav) {
+  val p = LocalPalette.current
+  val w = LocalWords.current
+  val fast = s.country(FASTEST)
+  val few = s.countries.filter { it.code != RELAY && it.code != FASTEST && it.available }.take(5)
+  val count = s.countries.count { it.code != RELAY && it.code != FASTEST }
+  Column(Modifier.fillMaxWidth().glass(p, 24.dp).padding(start = 8.dp, end = 8.dp, top = 12.dp, bottom = 8.dp)) {
+    Row(Modifier.fillMaxWidth().padding(start = 8.dp, end = 4.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+      CssText(w.t("Locations"), style = baseText().css(16f, 750, lineHeight = 1.2f), maxLines = 1)
+      Spacer(Modifier.weight(1f))
+      val pill = RoundedCornerShape(12.dp)
+      Row(
+        Modifier.height(36.dp).tap(12.dp, pressed = 0.97f, label = w.t("Search countries")) { nav.open(SheetId.LOCATIONS) }
+          .background(Color.White.copy(alpha = 0.06f), pill).insetShadow(pill, 0.dp, 0.dp, 1.dp, p.line2).padding(horizontal = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+      ) {
+        Ico(R.drawable.ic_search, size = 16.dp, tint = p.ink2)
+        CssText(w.t("Search countries"), style = baseText().css(12.5f, 600, p.ink2, lineHeight = 1.2f), maxLines = 1)
+      }
+    }
+    if (s.countries.isEmpty()) {
+      Box(Modifier.fillMaxWidth().height(56.dp), contentAlignment = Alignment.Center) { Spinner(18.dp, Kurdistan.gold) }
+    } else {
+      if (fast != null) PlaceRow(FASTEST, fast.name, { FlagText(fastestLine(fast, s, w), baseText().css(11.5f, 400, p.ink3)) }, s.selected == FASTEST && (s.active != null || s.global != null), s.connecting == FASTEST)
+      for (c in few) PlaceRow(c.code, c.name, { Line(if (c.here?.blocked == true) w.t("Blocked on this network") else c.code, baseText().css(11.5f, 400, if (c.here?.blocked == true) BlockedText else p.ink3)) }, c.code == s.active || c.code == s.global, c.code == s.connecting)
+      Row(
+        Modifier.fillMaxWidth().height(48.dp).tap(14.dp, pressed = 0.985f, label = w.t("All locations")) { nav.open(SheetId.LOCATIONS) }.padding(horizontal = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+      ) {
+        Box(Modifier.size(34.dp), contentAlignment = Alignment.Center) { Ico(R.drawable.ic_globe, size = 20.dp, tint = Kurdistan.gold) }
+        CssText(w.t("All locations"), Modifier.weight(1f), style = baseText().css(14f, 650, lineHeight = 1.2f), maxLines = 1)
+        if (count > 0) CssText(w.t("{} countries", count), style = baseText().css(12f, 400, p.ink3, lineHeight = 1.2f), maxLines = 1)
+        Chevron()
+      }
+    }
+  }
+}
+
+/** A location's row on the home screen: its flag, name and a line, the state at its end; a tap connects there. */
+@Composable
+private fun PlaceRow(code: String, name: String, line: @Composable () -> Unit, active: Boolean, connecting: Boolean) {
+  val w = LocalWords.current
+  val shape = RoundedCornerShape(16.dp)
+  Row(
+    Modifier.fillMaxWidth().padding(bottom = 2.dp)
+      .tap(16.dp, pressed = 0.985f, label = if (active) w.t("Connected") else w.t("Connect to {}", name)) { Client.fire("connect", code) }
+      .then(if (active) Modifier.background(Kurdistan.green.copy(alpha = 0.16f), shape).insetShadow(shape, 0.dp, 0.dp, 1.dp, Kurdistan.greenLight.copy(alpha = 0.45f)) else Modifier)
+      .height(56.dp).padding(horizontal = 10.dp),
+    verticalAlignment = Alignment.CenterVertically,
+    horizontalArrangement = Arrangement.spacedBy(12.dp),
+  ) {
+    Flag(code, 34.dp, active = active)
+    Column(Modifier.weight(1f)) {
+      CssText(name, style = baseText().css(14f, 640), maxLines = 1, overflow = TextOverflow.Ellipsis)
+      Box(Modifier.padding(top = 1.dp)) { line() }
+    }
+    when {
+      connecting -> Spinner(16.dp, Kurdistan.gold)
+      active -> Box(Modifier.size(10.dp).boxShadow(CircleShape, 0.dp, 10.dp, 0.dp, Kurdistan.greenLight).background(Kurdistan.greenLight, CircleShape))
+      else -> Chevron()
+    }
   }
 }
 
@@ -741,6 +950,9 @@ fun listsShown(): Map<String, Pair<Int, String>> {
     "crypto" to (R.drawable.ic_coin to w.t("Crypto miners")),
   )
 }
+
+/** Raman Fox 2.1.0: the locations are on the home screen itself (Places), so the Location card isn't. */
+private const val LOCATION_IN_PLACES = true
 
 /** The cards (app.js renderCards; a phone's: Location, Shield, Split tunneling, Proxy; no Network card). */
 @Composable
@@ -844,8 +1056,9 @@ private fun Cards(s: State, c: Country?, nav: Nav, m: HomeSize) {
   val proxyShown = s.settings.appsProxy || s.settings.share
   Column(Modifier.fillMaxWidth().padding(top = m.cardsTop), verticalArrangement = Arrangement.spacedBy(10.dp)) {
     androidx.compose.runtime.CompositionLocalProvider(LocalCardPad provides m.cardPad) {
+      // Raman Fox 2.1.0: the location's card only when the home screen's own list (Places) is gone; it's kept for that
+      if (!LOCATION_IN_PLACES) location(inner)
       if (m.twoColumns) {
-        location(inner)
         Row(Modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
           shield(Modifier.weight(1f).fillMaxHeight())
           split(Modifier.weight(1f).fillMaxHeight())
@@ -855,7 +1068,6 @@ private fun Cards(s: State, c: Country?, nav: Nav, m: HomeSize) {
           Spacer(Modifier.weight(1f))
         }
       } else {
-        location(inner)
         shield(inner)
         split(inner)
         if (proxyShown) proxy(inner)
@@ -928,7 +1140,7 @@ private fun Toast(s: State, nav: Nav, modifier: Modifier, toasting: MutableState
     }
       .boxShadow(shape, 18.dp, 40.dp, (-18).dp, Color.Black.copy(alpha = 0.9f))
       .boxShadow(shape, 0.dp, 30.dp, (-14).dp, tone)
-      .background(Color(0xF5100C1A), shape)
+      .background(Color(0xF50F1112), shape)
       .insetShadow(shape, 0.dp, 0.dp, 1.dp, p.line2)
       .tap(16.dp, enabled = on && !(tv && said != null)) {
         on = false
@@ -945,8 +1157,8 @@ private fun Toast(s: State, nav: Nav, modifier: Modifier, toasting: MutableState
         val pill = RoundedCornerShape(11.dp)
         Box(
           Modifier.padding(start = 4.dp)
-            .boxShadow(pill, 6.dp, 16.dp, (-8).dp, if (relay) Color(0xFF9B4DFF) else p.mint)
-            .background(if (relay) linear(135f, Stop(Color(0xFFD9A0FF)), Stop(Color(0xFF9B4DFF), 0.55f), Stop(Color(0xFFFF5AD8))) else linear(135f, p.mint, p.sky), pill)
+            .boxShadow(pill, 6.dp, 16.dp, (-8).dp, if (relay) Color(0xFFD9930B) else p.mint)
+            .background(if (relay) linear(135f, Stop(Color(0xFFFFD866)), Stop(Color(0xFFD9930B), 0.55f), Stop(Color(0xFFF57F17))) else linear(135f, p.mint, p.sky), pill)
             .tap(11.dp, enabled = on, pressed = 0.97f, label = said) {
               on = false
               doAct(msg.act, nav)
@@ -955,7 +1167,7 @@ private fun Toast(s: State, nav: Nav, modifier: Modifier, toasting: MutableState
             }
             .padding(horizontal = 12.dp, vertical = 6.dp),
         ) {
-          CssText(said, style = baseText().css(12f, 700, if (relay) Color.White else Color(0xFF08100D)), maxLines = 1, softWrap = false)
+          CssText(said, style = baseText().css(12f, 700, if (relay) Color(0xFF1D1200) else Color(0xFF08100D)), maxLines = 1, softWrap = false)
         }
       }
     },

@@ -5,6 +5,12 @@
 // Arrows: ← between Persian words or bold labels, which read right to left; → inside a run of English ones (System
 // Settings → Privacy & Security). Digits stay Latin, as the numbers the app shows are.
 globalThis.FA = {
+  // Raman Fox 2.1.0: the home screen's map, Quick connect and locations
+  "Quick connect": "اتصال سریع",
+  "Protected": "محافظت‌شده",
+  "Unprotected": "بدون محافظت",
+  "All locations": "همهٔ مکان‌ها",
+  "Connection time": "مدت اتصال",
   "DNS through the VPN": "DNS از راه VPN",
   "Sites through the VPN are looked up at its exit, in the country you're connected to, never by your internet provider; with Save data on, its direct tries are looked up through the VPN too. Direct sites still use your network's own DNS.": "نشانی سایت‌هایی که از VPN می‌روند در خروجی VPN و در همان کشوری که به آن وصل هستید پیدا می‌شود، نه با DNS اینترنت شما؛ با «صرفه‌جویی در حجم»، امتحان مستقیم سایت‌ها هم از راه VPN پیدا می‌شود. سایت‌های مستقیم همچنان DNS شبکهٔ خودتان را به کار می‌برند.",
   "Based on Foxhole VPN by Diercohen (MIT License)": "بر پایهٔ Foxhole VPN از Diercohen (مجوز MIT)",

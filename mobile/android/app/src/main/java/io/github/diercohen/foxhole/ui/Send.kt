@@ -130,7 +130,7 @@ private fun Choice(icon: Int, title: String, text: String, primary: Boolean = fa
   Row(
     Modifier.fillMaxWidth().tap(16.dp, pressed = 0.98f, label = title, onClick = onClick)
       .then(
-        if (primary) Modifier.background(linear(135f, Color(0x33FF7A1A), Color(0x24FF3D6E)), shape).insetShadow(shape, 0.dp, 0.dp, 1.dp, Color(0x73FF7A1A))
+        if (primary) Modifier.background(linear(135f, Color(0x33ED2024), Color(0x24B3121A)), shape).insetShadow(shape, 0.dp, 0.dp, 1.dp, Color(0x73ED2024))
         else Modifier.background(Color.White.copy(alpha = 0.05f), shape).insetShadow(shape, 0.dp, 0.dp, 1.dp, p.line2),
       )
       .padding(horizontal = 16.dp, vertical = 14.dp),

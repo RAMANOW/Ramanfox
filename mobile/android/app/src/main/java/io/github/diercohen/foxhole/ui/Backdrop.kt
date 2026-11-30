@@ -99,8 +99,8 @@ fun Backdrop(phase: Phase, modifier: Modifier = Modifier) {
       Modifier.fillMaxSize().drawWithCache {
         val w = size.width
         val h = size.height
-        val top = if (p.unentitled) Color(0xFF2E0A12) else Color(0xFF1B1131)
-        val bottom = if (p.unentitled) Color(0xFF24070D) else Color(0xFF0F1730)
+        val top = if (p.unentitled) Color(0xFF2E0A12) else Color(0xFF2A0E10)
+        val bottom = if (p.unentitled) Color(0xFF24070D) else Color(0xFF0B2414)
         val g1 = radial(0.18f, -0.12f, Stop(top), Stop(Color.Transparent, 0.62f), rx = 1100 * d / w, ry = 760 * d / h)
         val g2 = radial(1.12f, 1.12f, Stop(bottom), Stop(Color.Transparent, 0.6f), rx = 900 * d / w, ry = 700 * d / h)
         // the dots, by how far the mask (an ellipse 65% by 60% at 32% 42%: whole to 15%, gone at 72%) lets them show
@@ -136,7 +136,7 @@ fun Backdrop(phase: Phase, modifier: Modifier = Modifier) {
       blob(t, Offset(15 * v / 100, 5 * v / 100), 58 * v / 100, p.a1, 0.42f, 28f) { f -> Triple(16 * f, 10 * f, 1f + 0.15f * f) }
       blob(t, Offset(size.width - 12 * v / 100, size.height), 56 * v / 100, p.a2, 0.38f, 34f) { f -> Triple(-14 * f, -12 * f, 1f + 0.1f * f) }
       val c3 = Offset(0.3f * size.width + 18 * v / 100, 0.26f * size.height + 18 * v / 100)
-      blob(t, c3, 36 * v / 100, if (p.unentitled) Color(0xFF8E1024) else Color(0xFF7A3CFF), 0.2f, 42f, ease = { it }) { f ->
+      blob(t, c3, 36 * v / 100, if (p.unentitled) Color(0xFF8E1024) else Color(0xFFD4A017), 0.2f, 42f, ease = { it }) { f ->
         // 0 → 50%: (-10, 8) ×1.25 → 100%: (12, -6) ×0.9, each half eased
         if (f < 0.5f) {
           val e = EaseInOut.transform(f * 2)

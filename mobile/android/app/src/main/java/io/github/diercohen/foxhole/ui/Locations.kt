@@ -423,7 +423,7 @@ private fun NoneNote(s: State, nav: Nav) {
   val button = div?.elements?.firstOrNull { it.tag == "button" }
   Row(
     Modifier.padding(start = 4.dp, end = 4.dp, top = 2.dp, bottom = 8.dp).fillMaxWidth()
-      .background(linear(135f, Color(0x1AFF5A78), Color(0x1A9B4DFF)), shape)
+      .background(linear(135f, Color(0x1AFF5A78), Color(0x1AD9930B)), shape)
       .insetShadow(shape, 0.dp, 0.dp, 1.dp, Color(0x38FF8A99))
       .padding(start = 14.dp, end = 12.dp, top = 11.dp, bottom = 11.dp),
     verticalAlignment = Alignment.CenterVertically,
@@ -538,7 +538,7 @@ private fun StateDot(active: Boolean, connecting: Boolean) {
  */
 @Composable
 private fun Sep() {
-  val c = Color(0x52C996FF)
+  val c = Color(0x52F5C542)
   Box(
     Modifier.padding(start = 14.dp, end = 14.dp, top = 5.dp, bottom = 10.dp).fillMaxWidth().height(1.dp)
       .background(linear(90f, Stop(Color.Transparent), Stop(c, 0.22f), Stop(c, 0.78f), Stop(Color.Transparent))),
@@ -603,8 +603,8 @@ private fun Tip() {
   val text = remember(html, p.ink2, em) { tipText(html, p.ink2, em) }
   Row(
     Modifier.padding(start = 4.dp, end = 4.dp, top = 6.dp).fillMaxWidth()
-      .background(linear(135f, Color(0x1AFF7A1A), Color(0x0FFF3D6E)), shape)
-      .insetShadow(shape, 0.dp, 0.dp, 1.dp, Color(0x29FF8C50))
+      .background(linear(135f, Color(0x1AED2024), Color(0x0FB3121A)), shape)
+      .insetShadow(shape, 0.dp, 0.dp, 1.dp, Color(0x29ED2024))
       .padding(horizontal = if (short) 12.dp else 14.dp, vertical = if (short) 11.dp else 13.dp),
     horizontalArrangement = Arrangement.spacedBy(12.dp),
   ) {
@@ -618,7 +618,7 @@ private fun Tip() {
         scaleY = scaleX
         rotationZ = 12f * f
       },
-      tint = Color(0xFFFFB37A),
+      tint = Color(0xFFFF8F91),
     )
     CssText(text, Modifier.weight(1f), style = baseText().css(if (short) 11.5f else 12f, color = p.ink3, lineHeight = 1.5f))
   }

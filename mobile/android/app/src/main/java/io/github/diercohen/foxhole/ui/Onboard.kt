@@ -222,7 +222,7 @@ fun AccountRow(x: Account, remove: (() -> Unit)? = null, onClick: () -> Unit) {
   val what = listOf(if (x.current) w.t("In use") else "", x.error ?: left, if (x.firefox) w.t("Firefox's sign-in") else "").filter { it.isNotEmpty() }.joinToString(" · ")
   Row(
     Modifier.fillMaxWidth()
-      .then(if (x.current) Modifier.background(Color(0x14FF7A1A), shape).insetShadow(shape, 0.dp, 0.dp, 1.dp, Color(0x52FF7A1A)) else Modifier)
+      .then(if (x.current) Modifier.background(Color(0x14ED2024), shape).insetShadow(shape, 0.dp, 0.dp, 1.dp, Color(0x52ED2024)) else Modifier)
       .tap(14.dp, enabled = !x.current, pressed = 0.99f, onClick = onClick)
       .padding(start = 10.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
     verticalAlignment = Alignment.CenterVertically,
@@ -253,7 +253,7 @@ fun Gauge(u: Usage, modifier: Modifier = Modifier, size: androidx.compose.ui.uni
     val rad = 15f * k
     drawCircle(Color.White.copy(alpha = 0.08f), rad, style = Stroke(sw))
     if (shown > 0.001f) {
-      val brush = if (p.unentitled) androidx.compose.ui.graphics.SolidColor(Color(0xFFE0384F)) else linear(135f, Color(0xFF2EF2B0), Color(0xFF45B6FF))
+      val brush = if (p.unentitled) androidx.compose.ui.graphics.SolidColor(Color(0xFFE0384F)) else linear(135f, Color(0xFF34B356), Color(0xFF3FB866))
       drawArc(brush, -90f, 360f * shown, false, Offset(center.x - rad, center.y - rad), Size(2 * rad, 2 * rad), style = Stroke(sw, cap = StrokeCap.Round))
     }
   }

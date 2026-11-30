@@ -9,8 +9,8 @@
 > Unofficial. Not affiliated with Mozilla. Your Mozilla account and its monthly data cap are your responsibility.
 
 Based on [Foxhole VPN](https://github.com/Diercohen/foxhole-vpn) by Diercohen (MIT License).
-Raman Fox 2.0.1 is Foxhole 2.0.0 (its native Android app) with its own name, icon, languages and update channel,
-"DNS through the VPN", and 2.0.1's fixes for browsers and the local proxy (below).
+Raman Fox 2.1.0 is Foxhole 2.0.0 (its native Android app) with its own name, icon, languages and update channel,
+"DNS through the VPN", 2.0.1's fixes for browsers and the local proxy, and 2.1.0's new look (below).
 
 ## امکانات · Features
 
@@ -50,6 +50,11 @@ Raman Fox 2.0.1 is Foxhole 2.0.0 (its native Android app) with its own name, ico
   and the DNS location matches the VPN's IP. With it on, Save data's direct tries look a name up through the VPN too
   (DNS over HTTPS to Cloudflare through the tunnel: `src/proxy.ts` `vpnLookup`), so the internet provider's DNS sees
   neither. Direct sites (Iran's, your Direct rules) still use the network's own DNS, as direct traffic must.
+- **2.1.0, a new look (UI only):** Kurdistan's colors through the app (red, white, green, the sun's gold); a home
+  screen with a world map and the location's pin, one big Quick connect button, the state in color (not connected red,
+  connecting gold, connected green) with the connection's time and IP, and the locations listed under it ("Fastest
+  here" first; search and the rest in the Locations sheet). The connection, tunnel, DNS, QUIC handling, sign-in and
+  updater are 2.0.1's, unchanged.
 - **2.0.1, browsers on whole-system mode:** QUIC (HTTP/3, UDP to ports 443 and 80), which Firefox's servers don't
   carry, is now turned back at once (`src/udp.ts` `quicRefusal`: a QUIC Version Negotiation offering no usable
   version), as the desktop's tun rejects it, instead of being dropped in silence; Chrome then uses TCP straight away

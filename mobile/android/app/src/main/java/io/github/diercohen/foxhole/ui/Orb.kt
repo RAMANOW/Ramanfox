@@ -153,7 +153,7 @@ fun Orb(
     Box(
       Modifier.fillMaxSize()
         .then(
-          if (off) Modifier.boxShadow(CircleShape, 30.dp, 70.dp, (-26).dp, if (unentitled) Color(0x8CC0182F) else Color(0x8C8B5CFF))
+          if (off) Modifier.boxShadow(CircleShape, 30.dp, 70.dp, (-26).dp, if (unentitled) Color(0x8CC0182F) else Color(0x8CED2024))
           else Modifier.boxShadow(CircleShape, 34.dp, 80.dp, (-20).dp, mix(p.a1, 0.8f)).boxShadow(CircleShape, 0.dp, 110.dp, (-14).dp, mix(p.a2, 0.6f)),
         )
         .focusRequester(focus)
@@ -167,15 +167,15 @@ fun Orb(
         .drawBehind {
           val d = this.size.width
           if (fox && !(off && unentitled)) {
-            drawCircle(linear(160f, Color(0xFF261C3B), Color(0xFF0C0915)))
+            drawCircle(linear(160f, Color(0xFF25292A), Color(0xFF0B0D0D)))
             drawCircle(radialFar(0.5f, 1.18f, d, Stop(mix(p.a1, 0.6f)), Stop(Color.Transparent, 0.64f)))
             drawCircle(radialFar(0.32f, 0.22f, d, Stop(Color.White.copy(alpha = 0.2f)), Stop(Color.White.copy(alpha = 0.03f), 0.28f), Stop(Color.Transparent, 0.52f)))
           } else if (off) {
-            drawCircle(linear(150f, if (unentitled) Color(0xFF3A1219) else Color(0xFF2A2140), if (unentitled) Color(0xFF12060A) else Color(0xFF0F0C19)))
-            drawCircle(radialFar(0.5f, 1.25f, d, Stop(if (unentitled) Color(0x73C0182F) else Color(0x738B5CFF)), Stop(Color.Transparent, 0.62f)))
+            drawCircle(linear(150f, if (unentitled) Color(0xFF3A1219) else Color(0xFF2A2D2F), if (unentitled) Color(0xFF12060A) else Color(0xFF0E1011)))
+            drawCircle(radialFar(0.5f, 1.25f, d, Stop(if (unentitled) Color(0x73C0182F) else Color(0x73ED2024)), Stop(Color.Transparent, 0.62f)))
             drawCircle(radialFar(0.32f, 0.24f, d, Stop(Color.White.copy(alpha = if (unentitled) 0.2f else 0.24f)), Stop(Color.White.copy(alpha = 0.04f), 0.28f), Stop(Color.Transparent, 0.52f)))
           } else {
-            drawCircle(linear(150f, lerp(Color(0xFF140D22), p.a1, 0.88f), lerp(Color(0xFF07060C), p.a2, 0.72f)))
+            drawCircle(linear(150f, lerp(Color(0xFF131516), p.a1, 0.88f), lerp(Color(0xFF08090A), p.a2, 0.72f)))
             drawCircle(radialFar(0.5f, 1.25f, d, Stop(mix(p.a2, 0.8f)), Stop(Color.Transparent, 0.62f)))
             drawCircle(radialFar(0.32f, 0.24f, d, Stop(Color.White.copy(alpha = 0.42f)), Stop(Color.White.copy(alpha = 0.08f), 0.26f), Stop(Color.Transparent, 0.5f)))
           }
