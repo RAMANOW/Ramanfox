@@ -335,8 +335,13 @@ function topUp(server: Upstream): void {
   }
 }
 
+/** Pre-warms ready fragmented TLS connections to `server` so the first app requests after connect are instant. */
+export function warmUp(server: Upstream): void {
+  topUp(server);
+}
+
 /** Closes the ready connections; `next`: the server the next ones are to, if any. */
-function closeWarm(next = ""): void {
+export function closeWarm(next = ""): void {
   for (const up of warm) up.destroy();
   warm.clear();
   warmFor = next;
@@ -749,7 +754,8 @@ async function open(conn: Connection, target: Target, name?: string, app?: strin
   const ip = net.isIP(target.host) ? target.host : undefined;
   const site = name ?? (ip ? nameOf(ip) : target.host);
   if (blocked(site, ip)) return null; // Shield: no warning, nothing counted
-  const via = site && OWN_HOSTS.has(site.toLowerCase()) ? "vpn" : route(site, ip, app);
+  const dnsPort = (target.port === 53 || target.port === 853) && vpnDnsOn();
+  const via = dnsPort || (site && OWN_HOSTS.has(site.toLowerCase())) ? "vpn" : route(site, ip, app);
   if (via === "probe") return probe(conn, target, site, hello);
   if (via === "vpn" && hello?.length && PUSH_PORTS.has(target.port) && pushOn()) return pushAround(conn, target, site, hello);
   // Direct where it can be. macOS global mode: a direct site goes around the tun by its DNS answer (relay.ts), but some

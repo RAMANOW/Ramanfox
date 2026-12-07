@@ -73,8 +73,8 @@ class FoxholeService : VpnService() {
   private fun tunnelOn(id: Int, port: Int, skip: List<String>, only: List<String>, login: Pair<String, String>) {
     // turned off since it was asked (the core gave up on it, vpnOff): it doesn't come up after all, unknown to it
     if (id < stoppedAt) return Core.fail(id, "turned off meanwhile").also { idle() }
+    val prevTun = tun
     try {
-      tunnelOff()
       val builder = Builder()
         .setSession("Raman Fox")
         .setMtu(8500)
@@ -83,13 +83,20 @@ class FoxholeService : VpnService() {
         .addAddress("fc00::1", 128) // IPv6 into the tunnel too, or it would go around the VPN
         .addRoute("::", 0)
         .addDnsServer("198.18.0.2") // the tunnel's DNS (mapdns): names go to the proxy as names
+        .addDnsServer("fc00::2") // capture IPv6 DNS inside the tunnel too so carrier IPv6 DNS never leaks
         .setConfigureIntent(openApp())
       // the proxy's own connections go out to the VPN servers, or direct: this app is never in it
       // (none of `only` installed: everything in, everything else's way, direct, done by the proxy)
       val allowed = (only - packageName).count { pkg -> installed { builder.addAllowedApplication(pkg) } }
       if (allowed == 0) for (pkg in skip + packageName) installed { builder.addDisallowedApplication(pkg) }
       if (Build.VERSION.SDK_INT >= 29) builder.setMetered(false) // as metered as the network under it (Android 10+)
+      // Establish the new VPN interface BEFORE stopping the old one so apps never see an unprotected Kill Switch gap.
       val fd = builder.establish() ?: error("Android didn't let Foxhole start its VPN") // shown as Raman Fox (Words.tr)
+      if (prevTun != null) {
+        tun = null
+        TProxyService.TProxyStopService()
+        try { prevTun.close() } catch (_: Exception) {}
+      }
       val config = File(filesDir, "tunnel.yml").apply { writeText(tunnelConfig(port, login)) }
       // the tunnel uses the descriptor but leaves closing it to us (tunnelOff)
       if (!TProxyService.TProxyStartService(config.path, fd.fd)) {

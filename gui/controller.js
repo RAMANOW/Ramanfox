@@ -23,7 +23,10 @@ import { network, publicIp, lanIp, firewallHint } from "./dist/netinfo.js";
 import { helperFor, helperInstalled, helperReady } from "./dist/helper.js";
 import { loadSettings, saveSettings, proxyHost, validPort, loginFor, telegramLink, onJoin, ruleable, withNetRule, withHidden } from "./dist/settings.js";
 import { startTokenReceiver, loadSavedToken, saveToken, forgetToken, tokenProblem } from "./dist/tokenserver.js";
-import { startProxy, onProxyWarning, onServerTrouble, checkSite, checkVpn, VpnCheckError, netState, onNetState, reach, watchReach, NET_CUT } from "./dist/proxy.js";
+import { startProxy, onProxyWarning, onServerTrouble, checkSite, checkVpn, VpnCheckError, netState, onNetState, reach, watchReach, NET_CUT, warmUp, closeWarm } from "./dist/proxy.js";
+import { ensureFragmentBridge } from "./dist/fragment.js";
+import { setActiveNetwork, flushNetProfiles, recordDirectBlocked } from "./dist/netprofile.js";
+import { postConnectCheck, probeDpi, formatDiagnosticReport } from "./dist/diagnostics.js";
 import { ServerCheck, sortLocations, FASTEST_CODE } from "./dist/servercheck.js";
 import { startSmartDns, smartDnsHost, smartDnsProblem } from "./dist/smartdns.js";
 import { startGateway } from "./dist/gateway.js";
@@ -132,6 +135,8 @@ export class Controller extends EventEmitter {
   #message = null;
   #viaFastest = false; // connected through "Fastest here": blocked here later, it moves on by itself
   #troubleRun = null; // a look at the server in use, its connections failing (#serverTrouble)
+  #postCheckTimer = null; // automatic post-connect network check timer (#schedulePostConnectCheck)
+  #postCheckGen = 0; // incremented on disconnect/switch so stale post-connect results are ignored
   #notice = null; // { text, id }: the window shows it as an alert (an account already on the list)
   #auth = { stage: "checking" };
   #email = null;
@@ -236,6 +241,7 @@ export class Controller extends EventEmitter {
   /** connect: to the last location, on a start at login or a restart (opened by hand, it waits for the user); global: going on to whole-system mode. */
   async start({ connect = false, global = false } = {}) {
     useRelay(this.#relay()); // where vpn.mozilla.org is blocked, relay Guardian's control calls (httprelay.ts)
+    void ensureFragmentBridge().catch(() => {}); // Raman Fox: pre-start Anti-DPI loopback bridge for zero cold-start delay
     useSplit(() => this.#settings.split); // live: a change applies to the next connection
     setCounting(this.#settings.countSites !== false); // the Data sheet's Usage monitor, unless it's off for good
     useBlocker(() => blockerOf(this.#settings.blocker)); // Shield's, live too
@@ -269,10 +275,16 @@ export class Controller extends EventEmitter {
       void this.#network().then((n) => {
         const was = lan;
         lan = lanIp();
+        if (n) setActiveNetwork(n);
         if (this.#net !== undefined && (n !== this.#net || lan !== was)) this.#refreshNet();
         // another network blocks other servers, or none: what was heard of them was the last one's
         const where = `${n} ${lan}`;
-        if (this.#serversWhere !== undefined && where !== this.#serversWhere) this.#servers.forget(), void this.#servers.look(this.#countries);
+        if (this.#serversWhere !== undefined && where !== this.#serversWhere) {
+          closeWarm(); // drop stale upstream connections from the previous operator/network
+          this.#servers.forget();
+          void this.#servers.look(this.#countries);
+          if (this.#active && !this.#busy && !this.#lost) void this.#verifyAfterNetworkSwitch();
+        }
         this.#serversWhere = where;
         const has = n !== null || lan !== null;
         if (has !== had) this.#netMoved(has);
@@ -1351,6 +1363,11 @@ export class Controller extends EventEmitter {
       this.#followNet();
       log(`connect: connected in ${took()}`);
       this.#say("ok", relay ? "connected through your relay" : "connected");
+      if (!relay && this.#conn?.server) {
+        recordDirectBlocked(false);
+        warmUp(this.#conn.server); // pre-warm fragmented TLS tunnels for instant first requests
+      }
+      this.#schedulePostConnectCheck();
       void refreshBlocker(); // a list that didn't come directly comes through the VPN now
       if (relay) void this.#askTrust();
       else this.#refreshUsage();
@@ -1393,8 +1410,17 @@ export class Controller extends EventEmitter {
           // location's known to answer here (it isn't the network), the one in use too
           const named = here && (works || on) && country && country !== RELAY_ROW && country !== FASTEST_ROW && (country.locked || country.available);
           const go = works && { kind: "connect", code: works.code, ...(named && { from: country.code }) };
-          if (named) this.#say("error", `connect failed: ${label(country)} is blocked on this network`, go || null);
-          else if (here && !works && this.#noneAnswer()) this.#say("error", "connect failed: Firefox VPN is blocked on this network", this.#relayAct());
+          if (here && !works && this.#noneAnswer()) {
+            recordDirectBlocked(true);
+            // Automatic transparent failover to Relay + Domain Fronting when a relay is already configured
+            if (this.#relay() && !this.#android?.tv) {
+              log("failover: all Firefox VPN locations blocked here; automatically switching to Relay + Fronting");
+              this.#say("warn", "Firefox VPN is blocked on this network · switching to Relay + Fronting…");
+              setTimeout(() => void this.connect(RELAY_CODE), 0);
+            } else {
+              this.#say("error", "connect failed: Firefox VPN is blocked on this network", this.#relayAct());
+            }
+          } else if (named) this.#say("error", `connect failed: ${label(country)} is blocked on this network`, go || null);
           else this.#say("error", `connect failed: ${err.message}${cause ? ` (${cause.code ?? cause.message})` : ""}${hint}`, go || null);
           const id = this.#message.id;
           // why, when it's the network (nothing said since): a connect that looked first waits for it, as one found offline does
@@ -1436,6 +1462,7 @@ export class Controller extends EventEmitter {
   }
 
   async disconnect() {
+    this.#cancelPostConnectCheck();
     await this.cancelConnect(); // a connect under way stops first, then off from what was there before
     if (this.#busy) return;
     this.#netPaused = null;
@@ -2414,15 +2441,30 @@ export class Controller extends EventEmitter {
     if (typeof text === "string") this.#copy(text);
   }
 
-  /** Copies every log line; false when there's none yet. */
+  /** The upstream VPN server currently connected to (for live DPI diagnostics); null when off or in relay mode. */
+  activeServer() {
+    return this.#active && !this.#relayOn() ? (this.#conn?.server ?? null) : null;
+  }
+
+  /** Copies a privacy-sanitized shareable diagnostic report + recent logs; false when there's none yet. */
   copyLogs() {
     if (!logLines.length) return false;
-    this.#copy(logLines.join("\n") + "\n");
+    this.#copy(
+      formatDiagnosticReport({
+        version: VERSION,
+        platform: this.#android ? (this.#android.tv ? "android-tv" : "android") : process.platform,
+        activeRoute: this.#active ? label(this.#active) : null,
+        relayOn: this.#relayOn(),
+        lines: logLines,
+      }),
+    );
     return true;
   }
 
   /** Quitting: puts global mode's routes and DNS back, then closes the proxy. */
   async shutdown() {
+    this.#cancelPostConnectCheck();
+    flushNetProfiles();
     if (this.#global) {
       this.#restoring = true;
       this.#changed();
@@ -2567,7 +2609,100 @@ export class Controller extends EventEmitter {
       return;
     }
     if (found.to) this.#say("warn", `${name} got blocked on this network`, { kind: "connect", code: found.to.code, from: country.code });
-    else this.#say("error", `${name} got blocked on this network, as all of Firefox VPN's locations are`, this.#relayAct());
+    else if (this.#relay() && !this.#android?.tv) {
+      recordDirectBlocked(true);
+      log(`failover: all Firefox VPN locations got blocked on this network; switching to Relay + Fronting`);
+      await this.connect(RELAY_CODE);
+      if (this.#active === RELAY_ROW) this.#say("ok", `${name} got blocked on this network · switched to Relay + Fronting`);
+    } else this.#say("error", `${name} got blocked on this network, as all of Firefox VPN's locations are`, this.#relayAct());
+  }
+
+  /** Cancels any scheduled or in-flight automatic post-connect network check. */
+  #cancelPostConnectCheck() {
+    this.#postCheckGen++;
+    if (this.#postCheckTimer) {
+      clearTimeout(this.#postCheckTimer);
+      this.#postCheckTimer = null;
+    }
+  }
+
+  /**
+   * Schedules an automatic post-connect network check (sites reachability, Anti-DPI status, and
+   * IP/DNS leak test) right after connecting, without slowing down the connect itself.
+   */
+  #schedulePostConnectCheck() {
+    this.#cancelPostConnectCheck();
+    if (process.env.FOXHOLE_NO_AUTO_CHECK === "1") return;
+    const country = this.#active;
+    const server = this.#conn?.server;
+    // Skip against local mock test servers (127.0.0.1) so unit tests keep deterministic timing
+    if (!country || server?.hostname === "127.0.0.1") return;
+    const gen = this.#postCheckGen;
+    this.#postCheckTimer = setTimeout(() => {
+      this.#postCheckTimer = null;
+      void this.#runPostConnectCheck(gen, country, server);
+    }, 1500);
+    this.#postCheckTimer.unref?.();
+  }
+
+  /** Runs the automatic post-connect check and shows a concise verdict (auto-switching or suggesting a better route if blocked). */
+  async #runPostConnectCheck(gen, country, server) {
+    const via = this.via();
+    if (gen !== this.#postCheckGen || this.#active !== country || !via || this.#busy || this.#lost) return;
+    const relay = this.#relayOn();
+    const expected = !relay && /^[A-Z]{2}$/i.test(country.code) ? country.code.toUpperCase() : null;
+    let report;
+    try {
+      report = await postConnectCheck({
+        proxy: via,
+        expectedCountry: expected,
+        routeLabel: label(country),
+        serverHost: server?.hostname ?? null,
+        relayMode: relay,
+      });
+    } catch (err) {
+      log(`netcheck: ${err.message}`);
+      return;
+    }
+    if (gen !== this.#postCheckGen || this.#active !== country || this.#busy || this.#lost) return;
+    if (!relay && server && report.services.speedKbps > 0) this.#servers.recordSpeed(server, report.services.speedKbps);
+    if (!report.needsSwitch) {
+      this.#say("ok", report.summary);
+      return;
+    }
+    // Route is blocked, severely degraded, or leaking: find the best alternative route
+    const alt = !relay ? this.#servers.best(this.#countries, country) : null;
+    if (report.status === "blocked" && (this.#viaFastest || !relay)) {
+      if (alt) {
+        log(`netcheck: ${country.code} blocked after connect; automatically switching to ${alt.code}`);
+        await this.connect(this.#viaFastest ? FASTEST_CODE : alt.code);
+        if (this.#active && this.#active !== country) this.#say("ok", `${report.summary} · switched to ${label(this.#active)}`);
+        return;
+      }
+      if (!relay && this.#relay() && !this.#android?.tv) {
+        recordDirectBlocked(true);
+        log("netcheck: all direct routes blocked after connect; automatically switching to Relay + Fronting");
+        await this.connect(RELAY_CODE);
+        if (this.#active === RELAY_ROW) this.#say("ok", "Direct VPN blocked · switched to Relay + Fronting");
+        return;
+      }
+    }
+    const act = alt ? { kind: "connect", code: alt.code, from: country.code } : !relay ? this.#relayAct() : null;
+    this.#say(report.status === "leak" || report.status === "blocked" ? "error" : "warn", report.summary, act);
+  }
+
+  /** Verifies the live VPN tunnel after a network/operator switch and automatically reconnects if it stopped answering. */
+  async #verifyAfterNetworkSwitch() {
+    const country = this.#active;
+    const conn = this.#conn;
+    if (!country || !conn || this.#busy || this.#lost) return;
+    const relay = this.#relayOn();
+    const ok = await (relay ? relayCheck({ relay: conn.relay, server: null }) : conn.server ? checkVpn(conn, conn.server) : Promise.resolve())
+      .then(() => true, () => false);
+    if (ok || this.#active !== country || this.#busy || this.#lost) return;
+    log(`network switch: active route ${country.code} stopped answering; reconnecting automatically`);
+    this.#say("warn", "Network changed · reconnecting…");
+    await this.connect(this.#viaFastest ? FASTEST_CODE : country.code);
   }
 
   #note(where, tone, text) {

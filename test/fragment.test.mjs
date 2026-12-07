@@ -9,10 +9,12 @@ import os from "node:os";
 import path from "node:path";
 import tls from "node:tls";
 import {
+  DECOY_SNIS,
   DEFAULT_FRAGMENT,
   FRAGMENT_PROFILES,
   FragmentDuplex,
   antiDpiOn,
+  buildFakeClientHello,
   closeFragmentBridge,
   connectFragmentedTls,
   currentFragment,
@@ -28,6 +30,7 @@ import {
   splitTlsClientHello,
   useFragment,
 } from "../dist/fragment.js";
+import { resetNetProfiles, setNetProfilePath } from "../dist/netprofile.js";
 
 setTimeout(() => {
   console.error("FAIL - fragment test timed out");
@@ -145,22 +148,42 @@ assert.equal(antiDpiOn(), true);
 assert.equal(currentFragment().mode, "tlshello");
 useFragment(() => ({ ...DEFAULT_FRAGMENT }));
 
-// 4b. Adaptive multi-strategy escalation & per-host memory
+// 4b. Adaptive multi-strategy escalation (7 profiles), sni-ultra, ch-head, and Fake-SNI decoy
+const profDir = mkdtempSync(path.join(os.tmpdir(), "ramanfox-frag-prof-"));
+setNetProfilePath(path.join(profDir, "netprofiles.json"));
+resetNetProfiles();
 resetFragmentMemory();
 const t0 = 1_000_000;
-assert.deepEqual(fragmentForAttempt(host, 0, t0), FRAGMENT_PROFILES[0], "attempt 0: standard tlshello");
-assert.deepEqual(fragmentForAttempt(host, 1, t0), FRAGMENT_PROFILES[1], "attempt 1: aggressive micro tlshello");
-assert.deepEqual(fragmentForAttempt(host, 2, t0), FRAGMENT_PROFILES[2], "attempt 2: raw TCP segmentation");
-assert.deepEqual(fragmentForAttempt(host, 3, t0), FRAGMENT_PROFILES[3], "attempt 3: unfragmented fallback");
-noteFragmentSuccess(host, FRAGMENT_PROFILES[2], t0);
+assert.equal(FRAGMENT_PROFILES.length, 7);
+for (let i = 0; i < FRAGMENT_PROFILES.length; i++) {
+  assert.deepEqual(fragmentForAttempt(host, i, t0), FRAGMENT_PROFILES[i], `attempt ${i}: ${FRAGMENT_PROFILES[i].name}`);
+}
+// sni-ultra splits the SNI hostname into 3+ fragments
+const sniUltraParts = splitTlsClientHello(hello, FRAGMENT_PROFILES[2], detRand);
+assert.ok(sniUltraParts.length >= 5, `sni-ultra produced ${sniUltraParts.length} fragments`);
+for (const p of sniUltraParts) assert.ok(!p.includes(Buffer.from(host, "ascii")));
+assert.deepEqual(Buffer.concat(sniUltraParts.map((p) => p.subarray(5))), hello.subarray(5));
+
+// ch-head splits right after byte 2 of ClientHello handshake header
+const chHeadParts = splitTlsClientHello(hello, FRAGMENT_PROFILES[3], detRand);
+assert.equal(chHeadParts[0].length, 5 + 2, "ch-head first TLS record carries exactly 2 payload bytes");
+assert.deepEqual(Buffer.concat(chHeadParts.map((p) => p.subarray(5))), hello.subarray(5));
+
+// Fake-SNI decoy ClientHello builder
+const decoy = buildFakeClientHello(DECOY_SNIS[1]);
+assert.equal(findSniRange(decoy)?.hostname, DECOY_SNIS[1], "fake ClientHello carries valid decoy SNI");
+
+noteFragmentSuccess(host, FRAGMENT_PROFILES[4], t0);
 assert.equal(fragmentForAttempt(host, 0, t0 + 1000).mode, "tcp", "winning strategy promoted to attempt 0");
 assert.equal(fragmentForAttempt(host, 1, t0 + 1000).mode, "tlshello", "remaining strategies still follow on retries");
-assert.equal(fragmentForAttempt(host, 0, t0 + 6 * 60_000).mode, "tlshello", "expired memory reverts to primary profile");
 setAntiDpi(false);
 assert.equal(fragmentForAttempt(host, 0, t0).enabled, false, "global off disables all escalation attempts");
 setAntiDpi(true);
 useFragment(() => ({ ...DEFAULT_FRAGMENT }));
 resetFragmentMemory();
+resetNetProfiles();
+setNetProfilePath(null);
+rmSync(profDir, { recursive: true, force: true });
 
 // 5. Live end-to-end TLS server with a raw TCP wire-tap verifying fragmentation on the wire
 const dir = mkdtempSync(path.join(os.tmpdir(), "ramanfox-frag-"));

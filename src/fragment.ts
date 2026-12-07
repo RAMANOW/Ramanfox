@@ -14,12 +14,14 @@
 // a short jittered delay, and then pipes both native sockets directly with zero JSStreamSocket
 // overhead.
 
-import { randomInt } from "node:crypto";
+import { randomBytes, randomInt } from "node:crypto";
 import net from "node:net";
 import { Duplex } from "node:stream";
 import tls from "node:tls";
+import { activeNetworkKey, getLearnedFragment, recordLearnedFragment } from "./netprofile.js";
 
 export type FragmentMode = "tlshello" | "tcp" | "off";
+export type FragmentStrategy = "standard" | "sni-ultra" | "ch-head";
 
 export interface FragmentConfig {
   /** Whether Anti-DPI fragmentation is active. */
@@ -41,10 +43,14 @@ export interface FragmentConfig {
   maxIntervalMs: number;
   /** When true, guarantees a split point strictly inside the TLS SNI hostname if present. */
   splitSni: boolean;
+  /** Optional specialized cut strategy: "standard", "sni-ultra" (multi-cut inside SNI), or "ch-head" (cut at ClientHello header byte 2 + SNI). */
+  strategy?: FragmentStrategy;
+  /** Human-readable preset name for logs and diagnostics. */
+  name?: string;
 }
 
 /** Upper bound on fragments per ClientHello so large post-quantum handshakes stay snappy. */
-const MAX_FRAGMENTS = 10;
+const MAX_FRAGMENTS = 12;
 
 export const DEFAULT_FRAGMENT: Readonly<FragmentConfig> = Object.freeze({
   enabled: true,
@@ -54,12 +60,14 @@ export const DEFAULT_FRAGMENT: Readonly<FragmentConfig> = Object.freeze({
   minIntervalMs: 5,
   maxIntervalMs: 15,
   splitSni: true,
+  strategy: "standard",
+  name: "tlshello",
 });
 
 function envDefault(): FragmentConfig {
   const raw = (process.env.RAMANFOX_ANTI_DPI ?? process.env.FOXHOLE_FRAGMENT ?? "").trim().toLowerCase();
-  if (raw === "0" || raw === "false" || raw === "off") return { ...DEFAULT_FRAGMENT, enabled: false, mode: "off" };
-  if (raw === "tcp") return { ...DEFAULT_FRAGMENT, enabled: true, mode: "tcp" };
+  if (raw === "0" || raw === "false" || raw === "off") return { ...DEFAULT_FRAGMENT, enabled: false, mode: "off", name: "off" };
+  if (raw === "tcp") return { ...DEFAULT_FRAGMENT, enabled: true, mode: "tcp", name: "tcp" };
   return { ...DEFAULT_FRAGMENT };
 }
 
@@ -73,7 +81,9 @@ export function normalizeFragment(cfg: Partial<FragmentConfig> | undefined): Fra
   const minIntervalMs = Math.max(0, Math.min(500, Math.floor(Number.isFinite(cfg?.minIntervalMs) ? cfg!.minIntervalMs! : base.minIntervalMs)));
   const maxIntervalMs = Math.max(minIntervalMs, Math.min(1000, Math.floor(Number.isFinite(cfg?.maxIntervalMs) ? cfg!.maxIntervalMs! : base.maxIntervalMs)));
   const splitSni = typeof cfg?.splitSni === "boolean" ? cfg.splitSni : base.splitSni;
-  return { enabled, mode, minLength, maxLength, minIntervalMs, maxIntervalMs, splitSni };
+  const strategy: FragmentStrategy = cfg?.strategy === "sni-ultra" || cfg?.strategy === "ch-head" ? cfg.strategy : "standard";
+  const name = typeof cfg?.name === "string" && cfg.name ? cfg.name : !enabled || mode === "off" ? "off" : strategy !== "standard" ? `${mode}-${strategy}` : mode;
+  return { enabled, mode, minLength, maxLength, minIntervalMs, maxIntervalMs, splitSni, strategy, name };
 }
 
 let source: () => FragmentConfig = envDefault;
@@ -102,39 +112,106 @@ export function setAntiDpi(enabled: boolean): void {
 /** Whether Anti-DPI fragmentation is currently turned on. */
 export const antiDpiOn = (): boolean => fragmentOn();
 
-// ── Adaptive multi-strategy escalation ───────────────────────────────────────────────────────────────────────────
-// Different DPI middleboxes respond differently: standard TLS record splitting works on most,
-// stricter boxes need smaller micro-fragments around SNI, some edge boxes prefer raw TCP segment
-// splitting (keeping a single TLS record header), and non-DPI networks with hostile middleboxes
-// can fall back to unfragmented TLS as a last resort. Per-host memory caches whichever strategy
-// succeeded most recently for 5 minutes so subsequent connections succeed on attempt 0.
+// ── Adaptive multi-strategy escalation (per operator & host) ─────────────────────────────────────────────────────
+// Different DPI middleboxes across Iranian operators respond differently: standard TLS record
+// splitting works on most, stricter boxes need ultra-fine multi-splits across the SNI or a 2-byte
+// ClientHello header split, some edge boxes prefer raw TCP segment splitting (keeping a single TLS
+// record header), and non-DPI networks with hostile middleboxes can fall back to unfragmented TLS.
+// Winning strategies are cached in memory and persisted per operator via src/netprofile.ts.
 
 export const FRAGMENT_PROFILES: readonly Readonly<FragmentConfig>[] = Object.freeze([
-  DEFAULT_FRAGMENT, // 0: standard TLS ClientHello record splitting + SNI split (10-40 B, 5-15 ms)
-  Object.freeze({ enabled: true, mode: "tlshello", minLength: 4, maxLength: 14, minIntervalMs: 10, maxIntervalMs: 25, splitSni: true }), // 1: aggressive micro-fragmentation
-  Object.freeze({ enabled: true, mode: "tcp", minLength: 10, maxLength: 30, minIntervalMs: 5, maxIntervalMs: 15, splitSni: true }), // 2: raw TCP segmentation + SNI split
-  Object.freeze({ enabled: false, mode: "off", minLength: 10, maxLength: 40, minIntervalMs: 0, maxIntervalMs: 0, splitSni: false }), // 3: unfragmented fallback
+  DEFAULT_FRAGMENT, // 0: standard TLS record split + mid-SNI cut (10-40 B, 5-15 ms)
+  Object.freeze({ enabled: true, mode: "tlshello", minLength: 4, maxLength: 14, minIntervalMs: 10, maxIntervalMs: 25, splitSni: true, strategy: "standard", name: "tlshello-micro" }),
+  Object.freeze({ enabled: true, mode: "tlshello", minLength: 2, maxLength: 6, minIntervalMs: 6, maxIntervalMs: 18, splitSni: true, strategy: "sni-ultra", name: "tlshello-sni-split" }),
+  Object.freeze({ enabled: true, mode: "tlshello", minLength: 2, maxLength: 12, minIntervalMs: 8, maxIntervalMs: 20, splitSni: true, strategy: "ch-head", name: "tlshello-ch-split" }),
+  Object.freeze({ enabled: true, mode: "tcp", minLength: 10, maxLength: 30, minIntervalMs: 5, maxIntervalMs: 15, splitSni: true, strategy: "standard", name: "tcp" }),
+  Object.freeze({ enabled: true, mode: "tcp", minLength: 2, maxLength: 8, minIntervalMs: 8, maxIntervalMs: 18, splitSni: true, strategy: "sni-ultra", name: "tcp-micro" }),
+  Object.freeze({ enabled: false, mode: "off", minLength: 10, maxLength: 40, minIntervalMs: 0, maxIntervalMs: 0, splitSni: false, strategy: "standard", name: "off" }),
 ]);
+
+/** Benign decoy SNIs used for Fake-SNI DPI probes and comparisons. */
+export const DECOY_SNIS: readonly string[] = Object.freeze([
+  "www.google.com",
+  "www.cloudflare.com",
+  "dl.google.com",
+  "www.gstatic.com",
+  "cdn.jsdelivr.net",
+]);
+
+/**
+ * Builds a syntactically valid TLS ClientHello record carrying `decoySni` (used by live DPI
+ * diagnostics to compare decoy-SNI vs real-SNI handling and verify SNI-based filtering). Pure.
+ */
+export function buildFakeClientHello(decoySni = DECOY_SNIS[0]): Buffer {
+  const nameBuf = Buffer.from(decoySni, "ascii");
+  const entry = Buffer.alloc(3 + nameBuf.length);
+  entry[0] = 0x00;
+  entry.writeUInt16BE(nameBuf.length, 1);
+  nameBuf.copy(entry, 3);
+  const sniExt = Buffer.alloc(6 + entry.length);
+  sniExt.writeUInt16BE(0x0000, 0);
+  sniExt.writeUInt16BE(2 + entry.length, 2);
+  sniExt.writeUInt16BE(entry.length, 4);
+  entry.copy(sniExt, 6);
+  // supported_versions extension (TLS 1.3 + TLS 1.2)
+  const verExt = Buffer.from([0x00, 0x2b, 0x00, 0x05, 0x04, 0x03, 0x04, 0x03, 0x03]);
+  const exts = Buffer.concat([sniExt, verExt]);
+  const body = Buffer.concat([
+    Buffer.from([0x03, 0x03]),
+    randomBytes(32),
+    Buffer.from([0x00]),
+    Buffer.from([0x00, 0x06, 0x13, 0x01, 0x13, 0x02, 0x13, 0x03]),
+    Buffer.from([0x01, 0x00]),
+    Buffer.from([exts.length >> 8, exts.length & 0xff]),
+    exts,
+  ]);
+  const hs = Buffer.alloc(4 + body.length);
+  hs[0] = 0x01;
+  hs[1] = (body.length >> 16) & 0xff;
+  hs[2] = (body.length >> 8) & 0xff;
+  hs[3] = body.length & 0xff;
+  body.copy(hs, 4);
+  const rec = Buffer.alloc(5 + hs.length);
+  rec[0] = 0x16;
+  rec[1] = 0x03;
+  rec[2] = 0x01;
+  rec.writeUInt16BE(hs.length, 3);
+  hs.copy(rec, 5);
+  return rec;
+}
 
 const MEMORY_TTL_MS = 5 * 60_000;
 const MEMORY_MAX_HOSTS = 128;
 const winningProfile = new Map<string, { cfg: FragmentConfig; at: number }>();
 
-const profileKey = (c: FragmentConfig) => `${c.enabled}:${c.mode}:${c.minLength}:${c.maxLength}:${c.minIntervalMs}:${c.maxIntervalMs}:${c.splitSni}`;
+const profileKey = (c: FragmentConfig) => `${c.enabled}:${c.mode}:${c.minLength}:${c.maxLength}:${c.minIntervalMs}:${c.maxIntervalMs}:${c.splitSni}:${c.strategy ?? "standard"}`;
 
 /**
- * Picks the Anti-DPI strategy for `attempt` (0, 1, 2, …) to `host`:
+ * Picks the Anti-DPI strategy for `attempt` (0, 1, 2, …) to `host` on the active operator:
  * - If Anti-DPI is disabled globally, always returns the disabled config.
- * - Starts with the last winning strategy for `host` (within MEMORY_TTL_MS) or the primary config,
- *   then escalates through the remaining FRAGMENT_PROFILES on retries / parallel route races.
+ * - Starts with the last winning strategy for `(operator, host)` from in-memory cache or persisted
+ *   operator profile, then escalates through the remaining FRAGMENT_PROFILES on retries / route races.
  */
 export function fragmentForAttempt(host: string, attempt: number, now = Date.now()): FragmentConfig {
   const base = currentFragment();
   if (!fragmentOn(base)) return base;
 
-  const key = host.toLowerCase();
+  const netKey = activeNetworkKey();
+  const key = `${netKey}:${host.toLowerCase()}`;
   const cached = winningProfile.get(key);
-  const preferred = cached && now - cached.at < MEMORY_TTL_MS ? cached.cfg : base;
+  let preferred: FragmentConfig = base;
+  if (cached && now - cached.at < MEMORY_TTL_MS) {
+    preferred = cached.cfg;
+  } else {
+    const learned = getLearnedFragment(host, undefined, now);
+    if (learned) {
+      preferred = normalizeFragment({
+        ...learned,
+        enabled: learned.mode !== "off",
+        strategy: learned.name?.includes("sni-split") || learned.name?.includes("tcp-micro") ? "sni-ultra" : learned.name?.includes("ch-split") ? "ch-head" : "standard",
+      });
+    }
+  }
 
   const order: FragmentConfig[] = [preferred];
   const seen = new Set<string>([profileKey(preferred)]);
@@ -149,16 +226,30 @@ export function fragmentForAttempt(host: string, attempt: number, now = Date.now
   return order[idx];
 }
 
-/** Records that `cfg` completed a TLS handshake to `host`, promoting it to attempt 0 for MEMORY_TTL_MS. */
+/** Records that `cfg` completed a TLS handshake to `host` on the active operator, persisting it for future sessions. */
 export function noteFragmentSuccess(host: string, cfg: FragmentConfig, now = Date.now()): void {
   if (!host) return;
-  const key = host.toLowerCase();
+  const norm = normalizeFragment(cfg);
+  const key = `${activeNetworkKey()}:${host.toLowerCase()}`;
   winningProfile.delete(key);
-  winningProfile.set(key, { cfg: normalizeFragment(cfg), at: now });
+  winningProfile.set(key, { cfg: norm, at: now });
   if (winningProfile.size > MEMORY_MAX_HOSTS) {
     const oldest = winningProfile.keys().next().value;
     if (oldest !== undefined) winningProfile.delete(oldest);
   }
+  recordLearnedFragment(
+    host,
+    {
+      mode: norm.enabled ? norm.mode : "off",
+      minLength: norm.minLength,
+      maxLength: norm.maxLength,
+      minIntervalMs: norm.minIntervalMs,
+      maxIntervalMs: norm.maxIntervalMs,
+      splitSni: norm.splitSni,
+      name: norm.name,
+    },
+    now,
+  );
 }
 
 /** Clears cached per-host Anti-DPI strategy memory (mainly for tests or network resets). */
@@ -268,13 +359,38 @@ function planCuts(payloadLen: number, sni: SniRange | null, cfg: FragmentConfig,
     }
   };
 
-  const sniCut = cfg.splitSni && sni && sni.end - sni.start >= 2 ? rand(sni.start + 1, sni.end - 1) : null;
   const maxCuts = MAX_FRAGMENTS - 1;
+  const strategy = cfg.strategy ?? "standard";
+
+  // "ch-head": split immediately after byte 2 of the handshake header so DPI never sees the full header in record 0.
+  if (strategy === "ch-head" && payloadLen > 4) {
+    pushCut(2);
+  }
+
+  // "sni-ultra": slice the SNI hostname itself into 3+ micro-fragments (1-4 bytes each) plus header/tail cuts.
+  if (strategy === "sni-ultra" && cfg.splitSni && sni && sni.end - sni.start >= 4) {
+    if (sni.start > 4) pushCut(Math.min(sni.start - 1, rand(2, Math.min(20, sni.start - 1))));
+    if (sni.start > 1) pushCut(sni.start);
+    let sp = sni.start;
+    while (cuts.length < maxCuts - 2 && sp + 2 < sni.end) {
+      const step = rand(Math.max(1, cfg.minLength), Math.max(2, Math.min(cfg.maxLength, 5)));
+      if (sp + step >= sni.end) break;
+      sp += step;
+      pushCut(sp);
+    }
+    if (sni.end < payloadLen) pushCut(sni.end);
+    if (sni.end + cfg.maxLength < payloadLen && cuts.length < maxCuts) {
+      pushCut(sni.end + rand(cfg.minLength, cfg.maxLength));
+    }
+    return cuts;
+  }
+
+  const sniCut = cfg.splitSni && sni && sni.end - sni.start >= 2 ? rand(sni.start + 1, sni.end - 1) : null;
 
   if (sniCut !== null) {
     // Reserve room for: a boundary just before SNI (if far away), the mid-SNI cut itself, and up to 2 cuts after SNI.
     const prefixBudget = Math.max(1, maxCuts - 4);
-    let pos = 0;
+    let pos = cuts.length ? cuts[cuts.length - 1] : 0;
     while (cuts.length < prefixBudget && pos < sniCut) {
       const step = rand(cfg.minLength, cfg.maxLength);
       if (pos + step >= sniCut) break;
@@ -300,7 +416,7 @@ function planCuts(payloadLen: number, sni: SniRange | null, cfg: FragmentConfig,
     return cuts;
   }
 
-  let pos = 0;
+  let pos = cuts.length ? cuts[cuts.length - 1] : 0;
   while (cuts.length < maxCuts && pos < payloadLen) {
     const step = rand(cfg.minLength, cfg.maxLength);
     if (pos + step >= payloadLen) break;

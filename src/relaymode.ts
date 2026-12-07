@@ -22,15 +22,52 @@ import { YOUTUBE, answerEdited, editedText, readable, youtubeWanted } from "./yo
 import { log } from "./log.js";
 import { hot } from "./hot.js";
 import { SERVERLIST_URL } from "./serverlist.js";
+import { getLearnedFront, recordLearnedFront } from "./netprofile.js";
 
-/** The TLS name every connection to Google uses: what a censor sees. */
+/** The primary TLS name every connection to Google uses: what a censor sees. */
 export const FRONT = "www.google.com";
 /**
  * Where Google's front is looked up: every one of its addresses serves every Google site, but Iran's DNS answers
  * www.google.com with forcesafesearch's, which puts YouTube in Restricted Mode and Search in SafeSearch.
  */
 export const FRONT_AT = "www.gstatic.com";
+/** Curated pool of Google fronting SNIs/hosts rotated automatically when one is throttled or filtered on an operator. */
+export const FRONT_HOSTS: readonly string[] = Object.freeze([
+  "www.google.com",
+  "www.gstatic.com",
+  "dl.google.com",
+  "fonts.googleapis.com",
+  "clients3.google.com",
+  "accounts.google.com",
+]);
 const SCRIPT = "script.google.com";
+
+let frontIdx = 0;
+
+/** Active Domain Fronting TLS SNI for the current operator (learned host first, else FRONT_HOSTS[frontIdx]). */
+export function activeFront(): string {
+  const learned = getLearnedFront();
+  if (learned && FRONT_HOSTS.includes(learned)) return learned;
+  return FRONT_HOSTS[frontIdx % FRONT_HOSTS.length];
+}
+
+/** Rotates to the next healthy fronting host after a network/TLS failure on `failed` and clears idle sockets. */
+export function rotateFront(failed?: string): string {
+  const cur = failed ?? activeFront();
+  const curIdx = FRONT_HOSTS.indexOf(cur);
+  frontIdx = ((curIdx >= 0 ? curIdx : frontIdx) + 1) % FRONT_HOSTS.length;
+  const next = FRONT_HOSTS[frontIdx];
+  recordLearnedFront(next);
+  relayAgent.destroy();
+  frontAgent.destroy();
+  log(`relay: rotated fronting host ${cur} -> ${next}`);
+  return next;
+}
+
+/** Resets in-memory front rotation index (tests). */
+export function resetFront(): void {
+  frontIdx = 0;
+}
 
 // Google's sites that its front ends serve and a censor blocks by name: fronted (MasterHttpRelayVPN's list, and gstatic.com).
 // Then those that turn the script away (its forced User-Agent; its shared servers taken for bots), and busy ones that
@@ -38,10 +75,12 @@ const SCRIPT = "script.google.com";
 // address with 403 (Gemini, Cloud, Firebase, its developer sites, www.googleapis.com) and works only through the script.
 // A hot config (hot.ts) can add more.
 const FRONTED = ["youtube.com", "youtu.be", "youtube-nocookie.com", "ytimg.com", "ggpht.com", "gvt1.com", "gvt2.com", "gstatic.com", "fonts.googleapis.com",
+  "fonts.gstatic.com", "ssl.gstatic.com", "encrypted-tbn0.gstatic.com", "apis.google.com", "storage.googleapis.com",
+  "clients1.google.com", "clients2.google.com", "clients3.google.com", "clients4.google.com", "safebrowsing.googleapis.com",
   "doubleclick.net", "googlesyndication.com", "googleadservices.com", "google-analytics.com", "googletagmanager.com", "googletagservices.com", "script.google.com",
   "meet.google.com", "calendar.google.com", "docs.google.com", "drive.google.com", "accounts.google.com", "myaccount.google.com", "scholar.google.com", "news.google.com", "support.google.com", "translate.google.com", "translate.googleapis.com",
   "youtubekids.com", "recaptcha.net",
-  "ajax.googleapis.com", "yt3.googleusercontent.com", "play-lh.googleusercontent.com", "lh3.googleusercontent.com"];
+  "ajax.googleapis.com", "yt3.googleusercontent.com", "play-lh.googleusercontent.com", "lh3.googleusercontent.com", "lh4.googleusercontent.com", "lh5.googleusercontent.com", "lh6.googleusercontent.com"];
 const under = (host: string, d: string) => host === d || host.endsWith(`.${d}`);
 /**
  * Fronted, but not YouTube Music (it's not offered everywhere). YouTube's API is too: the video links it hands out
@@ -128,45 +167,59 @@ interface Reply {
   e?: string;
 }
 
-/** One POST to the script through Google's front; its envelope, or why not. */
-async function callScript(conn: Conn, payload: object): Promise<Reply & { q?: Reply[] }> {
+/** One POST to the script through Google's front; its envelope, or why not. Rotates fronting SNI on transport failure. */
+async function callScript(conn: Conn, payload: object, allowRotate = true): Promise<Reply & { q?: Reply[] }> {
   const relay = conn.relay;
   if (!relay) throw new Error("relay mode is off");
   const way = conn.way && (await conn.way); // a check's in global mode: around the tun
   const body = JSON.stringify({ k: relay.key, ...payload });
-  return new Promise((resolve, reject) => {
-    const req = https.request(
-      {
-        host: way?.ip ?? frontAt(conn),
-        port: frontPort(conn),
-        servername: FRONT,
-        method: "POST",
-        path: new URL(relay.url).pathname,
-        agent: conn.agent ?? relayAgent,
-        ...way?.local,
-        timeout: 90_000,
-        headers: { host: SCRIPT, "content-type": "application/json", "content-length": Buffer.byteLength(body), "accept-encoding": "gzip" },
-      },
-      (res) => {
-        const chunks: Buffer[] = [];
-        res.on("data", (c: Buffer) => chunks.push(c));
-        res.on("error", reject);
-        res.on("end", () => {
-          let buf = Buffer.concat(chunks);
-          try {
-            if (res.headers["content-encoding"] === "gzip") buf = gunzipSync(buf);
-            if (res.statusCode !== 200) throw new Error(`relay: Apps Script returned HTTP ${res.statusCode}`);
-            resolve(parseEnvelope(buf.toString("utf8")) as Reply);
-          } catch (err) {
-            reject(err);
-          }
-        });
-      },
-    );
-    req.on("timeout", () => req.destroy(new Error("relay: no answer in 90 s")));
-    req.on("error", reject);
-    req.end(body);
-  });
+  const sni = activeFront();
+  const host = way?.ip ?? frontAt(conn);
+  try {
+    const reply = await new Promise<Reply & { q?: Reply[] }>((resolve, reject) => {
+      const req = https.request(
+        {
+          host,
+          port: frontPort(conn),
+          servername: sni,
+          method: "POST",
+          path: new URL(relay.url).pathname,
+          agent: conn.agent ?? relayAgent,
+          ...way?.local,
+          timeout: 90_000,
+          headers: { host: SCRIPT, "content-type": "application/json", "content-length": Buffer.byteLength(body), "accept-encoding": "gzip" },
+        },
+        (res) => {
+          const chunks: Buffer[] = [];
+          res.on("data", (c: Buffer) => chunks.push(c));
+          res.on("error", reject);
+          res.on("end", () => {
+            let buf = Buffer.concat(chunks);
+            try {
+              if (res.headers["content-encoding"] === "gzip") buf = gunzipSync(buf);
+              if (res.statusCode !== 200) throw Object.assign(new Error(`relay: Apps Script returned HTTP ${res.statusCode}`), { httpStatus: res.statusCode });
+              resolve(parseEnvelope(buf.toString("utf8")) as Reply);
+            } catch (err) {
+              reject(err);
+            }
+          });
+        },
+      );
+      req.on("timeout", () => req.destroy(new Error("relay: no answer in 90 s")));
+      req.on("error", reject);
+      req.end(body);
+    });
+    if (host !== "127.0.0.1") recordLearnedFront(sni);
+    return reply;
+  } catch (err) {
+    // Rotate fronting host only on transport/TLS failures (not Apps Script HTTP or JSON errors) and never on localhost mocks
+    const isHttp = typeof (err as { httpStatus?: number })?.httpStatus === "number";
+    if (allowRotate && !isHttp && host !== "127.0.0.1") {
+      rotateFront(sni);
+      return callScript(conn, payload, false);
+    }
+    throw err;
+  }
 }
 
 // At most this many calls at once: Apps Script runs about 30 at a time for an account, and Guardian's calls share them.
@@ -551,7 +604,7 @@ async function viaCache(c: Ctx, req: http.IncomingMessage, res: http.ServerRespo
     {
       host: ip,
       port: frontPort(c.conn), // Google's 443 (the test's mock front elsewhere)
-      servername: FRONT,
+      servername: activeFront(),
       checkServerIdentity: (_name, cert) => tls.checkServerIdentity(url.hostname, cert),
       ...out,
       method: req.method,
@@ -593,7 +646,7 @@ function viaFront(c: Ctx, req: http.IncomingMessage, res: http.ServerResponse, u
     {
       host: frontAt(c.conn),
       port: frontPort(c.conn),
-      servername: FRONT,
+      servername: activeFront(),
       method: req.method,
       path: url.pathname + url.search,
       headers,
@@ -632,7 +685,7 @@ function viaTranslate(c: Ctx, req: http.IncomingMessage, res: http.ServerRespons
     {
       host: frontAt(c.conn),
       port: frontPort(c.conn),
-      servername: FRONT,
+      servername: activeFront(),
       path: `${url.pathname}?${q}`,
       headers: { ...headersOf(req.rawHeaders, (k) => DROP_REQ.has(k) || k === "cookie"), host: TRANSLATED, "accept-encoding": "identity" },
       agent: frontAgent,

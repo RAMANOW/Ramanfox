@@ -6,6 +6,7 @@
 import type { Country, Server } from "./serverlist.js";
 import { knockServer, reach } from "./proxy.js";
 import { log } from "./log.js";
+import { recordServerMetric, serverScoreOnOperator } from "./netprofile.js";
 
 /**
  * A location as heard here (ServerCheck.of): "ok" (its quickest server's ms, when a look timed it), "blocked" (none of
@@ -116,6 +117,7 @@ export class ServerCheck {
   readonly #changed: () => void;
   readonly #knock: (s: Server) => Promise<number | null | undefined>;
   readonly #online: () => Promise<boolean>;
+  readonly #useProfile: boolean;
 
   /**
    * `changed`: what of() and summary() say has changed. `knock`: the look at a server (knockServer). `online`: whether
@@ -124,11 +126,12 @@ export class ServerCheck {
    */
   constructor(
     changed: () => void,
-    knock: (s: Server) => Promise<number | null | undefined> = (s) => knockServer(s),
+    knock?: (s: Server) => Promise<number | null | undefined>,
     online: () => Promise<boolean> = async () => ((r) => r === "online" || r === null)(await reach()),
   ) {
     this.#changed = changed;
-    this.#knock = knock;
+    this.#useProfile = !knock; // real network looks learn & apply per-operator speed/stability profiles
+    this.#knock = knock ?? ((s) => knockServer(s));
     this.#online = online;
   }
 
@@ -148,7 +151,10 @@ export class ServerCheck {
 
   async #run(servers: Server[], codes: Map<string, string>): Promise<void> {
     const gen = this.#gen;
-    const queue = [...servers];
+    // Probe servers with the best historical speed/stability on this operator first so "Fastest here" wakes up fast.
+    const queue = this.#useProfile
+      ? [...servers].sort((a, b) => (serverScoreOnOperator(id(a)) ?? 5000) - (serverScoreOnOperator(id(b)) ?? 5000))
+      : [...servers];
     const silent: string[] = []; // not said till a server's answered, or the network's looked at: it may be down
     let answered = false;
     let cantTell = false;
@@ -169,8 +175,14 @@ export class ServerCheck {
       if (gen !== this.#gen) return;
       if (ms === undefined) return void ((cantTell = true), this.#looking.delete(id(s)));
       this.#done++;
-      if (ms === null) silent.push(id(s)); // still "checking" meanwhile
-      else (answered = true), said(id(s), { ok: true, ms: steady(this.#heard.get(id(s)), ms) });
+      if (ms === null) {
+        silent.push(id(s)); // still "checking" meanwhile
+        if (this.#useProfile) recordServerMetric(id(s), { ok: false });
+      } else {
+        answered = true;
+        said(id(s), { ok: true, ms: steady(this.#heard.get(id(s)), ms) });
+        if (this.#useProfile) recordServerMetric(id(s), { ok: true, ms });
+      }
       if (answered) for (const name of silent.splice(0)) said(name, { ok: false });
       this.#changed();
       if (ms !== null) for (const wake of this.#wake) wake();
@@ -210,7 +222,13 @@ export class ServerCheck {
   heard(server: Pick<Server, "hostname" | "port">, ok: boolean): void {
     const was = this.#heard.get(id(server));
     this.#heard.set(id(server), ok ? { ok, ms: was?.ok ? was.ms : undefined } : { ok });
+    if (this.#useProfile) recordServerMetric(id(server), { ok, ...(ok && was?.ms !== undefined ? { ms: was.ms } : {}) });
     this.#changed();
+  }
+
+  /** Records real measured download throughput (KB/s) for `server` on the current operator. */
+  recordSpeed(server: Pick<Server, "hostname" | "port">, kbps: number): void {
+    if (this.#useProfile && kbps > 0) recordServerMetric(id(server), { ok: true, kbps });
   }
 
   /** Whether `server` answers here; undefined: not known. */
@@ -255,16 +273,23 @@ export class ServerCheck {
     return { checking: !!this.#round, done: this.#done, total: this.#total, looked: !!this.#at, ok, of, at: this.#at || null };
   }
 
-  /** The quickest location that answers here, other than those in `but`: what a connect to a blocked one suggests. */
+  /** The quickest & most stable location that answers here, other than those in `but`: what a connect to a blocked one suggests. */
   best(countries: Country[], ...but: (Country | null | undefined)[]): Country | null {
     const not = new Set(but.map((c) => c?.code));
     let best: Country | null = null;
-    let bestMs = Infinity;
+    let bestScore = Infinity;
     for (const c of countries) {
       const h = this.of(c);
       if (not.has(c.code) || h?.s !== "ok") continue;
-      const ms = h.ms ?? 1e9; // answered at a connect, not timed: after the timed ones
-      if (ms < bestMs) (best = c), (bestMs = ms);
+      let score = h.ms ?? 1e9; // answered at a connect, not timed: after the timed ones
+      if (this.#useProfile) {
+        for (const s of c.servers) {
+          if (s.quarantined || !this.#heard.get(id(s))?.ok) continue;
+          const ps = serverScoreOnOperator(id(s));
+          if (ps !== null) score = Math.min(score, ps);
+        }
+      }
+      if (score < bestScore) (best = c), (bestScore = score);
     }
     return best;
   }

@@ -13,6 +13,7 @@ import { currentSplit, appOf } from "./dist/split.js";
 import { PageSignIn } from "./dist/fxalogin.js";
 import { log } from "./dist/log.js";
 import { leakTest, viaProxy } from "./dist/leaktest.js"; // Raman Fox 2.2.0: Home → Leak test
+import { probeDpi } from "./dist/diagnostics.js"; // Raman Fox: live DPI probe alongside leak test
 import "./fa.js"; // foxholeCountry, foxholeWords: for Settings → Language (prepare.mjs copies them from gui/renderer)
 import "./ru.js";
 import "./ckb.js"; // Raman Fox: Kurdish Sorani (falls back to Persian)
@@ -302,6 +303,10 @@ async function leak() {
   if (!s.active || !via) throw new Error("not connected");
   const code = s.global ?? s.active;
   const expected = typeof code === "string" && /^[A-Z]{2}$/i.test(code) ? code.toUpperCase() : null; // the relay: no country to hold it to
+  const srv = controller.activeServer?.();
+  if (srv && srv.hostname && srv.hostname !== "127.0.0.1") {
+    void probeDpi({ host: srv.hostname, port: srv.port, ip: srv.ip }).catch(() => {});
+  }
   return leakTest(viaProxy(via), expected);
 }
 
