@@ -1,0 +1,110 @@
+# Raman Fox: builds arm64-v8a and universal APKs on GitHub Actions and publishes a pre-release
+# (e.g. v2.2.0-anti-dpi) with both APKs attached and their exact SHA-256 checksums in the notes.
+name: Publish Pre-release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v2.2.0-anti-dpi)"
+        required: true
+      title:
+        description: "Release title (e.g. Raman Fox 2.2.0 Anti-DPI)"
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+          cache: gradle
+      - run: npm ci
+      - name: Build APKs and publish pre-release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ inputs.tag }}
+          TITLE: ${{ inputs.title }}
+          KEYSTORE_BASE64: ${{ secrets.RAMANFOX_KEYSTORE_BASE64 }}
+          RAMANFOX_KEYSTORE_PASSWORD: ${{ secrets.RAMANFOX_KEYSTORE_PASSWORD }}
+          RAMANFOX_KEY_ALIAS: ${{ secrets.RAMANFOX_KEY_ALIAS }}
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || { echo "invalid tag: $TAG"; exit 1; }
+          ver="${TAG#v}"
+          signed_note="این فایل‌های APK با کلید آزمایشی (\`debug.keystore\`) امضا شده‌اند. اگر نسخهٔ قبلی رامان فاکس (امضاشده با کلید اصلی انتشار) روی گوشی شما نصب است، پیش از نصب این نسخه، نسخهٔ قبلی را حذف کنید."
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
+            export RAMANFOX_KEYSTORE="$RUNNER_TEMP/release.jks"
+            signed_note="این فایل‌های APK با کلید رسمی انتشار رامان فاکس امضا شده‌اند."
+          fi
+
+          (cd mobile && npm run build)
+
+          out_dir="$RUNNER_TEMP/release-apks"
+          mkdir -p "$out_dir"
+          arm64="$out_dir/raman-fox-${ver}-arm64.apk"
+          univ="$out_dir/raman-fox-${ver}-universal.apk"
+          cp mobile/android/app/build/outputs/apk/release/app-arm64-v8a-release.apk "$arm64"
+          cp mobile/android/app/build/outputs/apk/release/app-universal-release.apk "$univ"
+
+          sha_arm64="$(sha256sum "$arm64" | awk '{print $1}')"
+          sha_univ="$(sha256sum "$univ" | awk '{print $1}')"
+          size_arm64="$(du -h "$arm64" | awk '{print $1}')"
+          size_univ="$(du -h "$univ" | awk '{print $1}')"
+
+          cat > "$RUNNER_TEMP/notes.md" <<EOF
+          <div dir="rtl" align="right">
+
+          ## رامان فاکس ${ver} — نسخهٔ ضد فیلترینگ (Anti-DPI)
+
+          این نسخه قابلیت **ضد فیلترینگ (Anti-DPI)** با تکه‌سازی بستهٔ آغازین TLS (\`TLS ClientHello\` و \`SNI\`) را به رامان فاکس اضافه می‌کند تا فیلترهای DPI نتوانند نام سرور را بخوانند و اتصال را مسدود یا ریست کنند.
+
+          ### تغییرات کلیدی
+          - افزودن ماژول [\`src/fragment.ts\`](https://github.com/RAMANOW/Ramanfox/blob/${TAG}/src/fragment.ts) برای تکه‌سازی بستهٔ آغازین TLS (\`tlshello\` و \`tcp\`) با تشخیص خودکار و برش در میانهٔ SNI، اندازه و تأخیر تصادفی تکه‌ها، محدودسازی تعداد تکه‌ها برای دست‌دادن‌های بزرگ (Post-Quantum) و استفاده از پل بومی loopback برای پایداری کامل در اتصال‌های TLS-در-TLS.
+          - یکپارچه‌سازی Anti-DPI در اتصال‌های اصلی VPN (\`src/proxy.ts\`)، درخواست‌های مستقیم موزیلا/گاردین (\`src/guardian.ts\`) و تونل HTTP/2 برای UDP (\`src/udp.ts\`) — **فعال به صورت پیش‌فرض**.
+          - افزودن کلید **«ضد فیلترینگ (تکه‌سازی TLS)»** در صفحهٔ تنظیمات اندروید به همراه ترجمهٔ فارسی، کوردی سورانی و روسی، و پشتیبانی از پرچم \`--no-anti-dpi\` در CLI.
+          - افزودن تست‌های واحد و تست زندهٔ دست‌دادن TLS در \`test/fragment.test.mjs\`.
+
+          ### وضعیت امضای فایل APK
+          > ⚠️ ${signed_note}
+
+          ### راهنمای انتخاب فایل APK
+          - **\`raman-fox-${ver}-arm64.apk\`** (${size_arm64}): سبک‌تر، مناسب تقریباً تمام گوشی‌های اندروید ۶۴ بیتی جدید (\`arm64-v8a\`).
+          - **\`raman-fox-${ver}-universal.apk\`** (${size_univ}): نسخهٔ همگانی، شامل تمام معماری‌ها (\`arm64-v8a\`، \`armeabi-v7a\` و \`x86_64\`) مناسب همهٔ گوشی‌ها، تبلت‌ها و تلویزیون‌های اندروید.
+
+          ### اثر انگشت SHA-256 فایل‌ها
+
+          </div>
+
+          | File | Architecture | Size | SHA-256 |
+          | --- | --- | --- | --- |
+          | \`raman-fox-${ver}-arm64.apk\` | \`arm64-v8a\` | ${size_arm64} | \`${sha_arm64}\` |
+          | \`raman-fox-${ver}-universal.apk\` | Universal (\`arm64-v8a\`, \`armeabi-v7a\`, \`x86_64\`) | ${size_univ} | \`${sha_univ}\` |
+
+          \`\`\`text
+          ${sha_arm64}  raman-fox-${ver}-arm64.apk
+          ${sha_univ}  raman-fox-${ver}-universal.apk
+          \`\`\`
+          EOF
+          sed -i 's/^          //' "$RUNNER_TEMP/notes.md"
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" --title "$TITLE" --prerelease --notes-file "$RUNNER_TEMP/notes.md"
+            gh release upload "$TAG" "$arm64" "$univ" --clobber
+          else
+            gh release create "$TAG" --target "$GITHUB_SHA" --title "$TITLE" --prerelease --notes-file "$RUNNER_TEMP/notes.md" "$arm64" "$univ"
+          fi
