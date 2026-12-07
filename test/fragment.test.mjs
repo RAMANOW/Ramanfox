@@ -10,6 +10,7 @@ import path from "node:path";
 import tls from "node:tls";
 import {
   DEFAULT_FRAGMENT,
+  FRAGMENT_PROFILES,
   FragmentDuplex,
   antiDpiOn,
   closeFragmentBridge,
@@ -17,8 +18,11 @@ import {
   currentFragment,
   ensureFragmentBridge,
   findSniRange,
+  fragmentForAttempt,
   fragmentOn,
   normalizeFragment,
+  noteFragmentSuccess,
+  resetFragmentMemory,
   setAntiDpi,
   splitTcpChunks,
   splitTlsClientHello,
@@ -140,6 +144,23 @@ setAntiDpi(true);
 assert.equal(antiDpiOn(), true);
 assert.equal(currentFragment().mode, "tlshello");
 useFragment(() => ({ ...DEFAULT_FRAGMENT }));
+
+// 4b. Adaptive multi-strategy escalation & per-host memory
+resetFragmentMemory();
+const t0 = 1_000_000;
+assert.deepEqual(fragmentForAttempt(host, 0, t0), FRAGMENT_PROFILES[0], "attempt 0: standard tlshello");
+assert.deepEqual(fragmentForAttempt(host, 1, t0), FRAGMENT_PROFILES[1], "attempt 1: aggressive micro tlshello");
+assert.deepEqual(fragmentForAttempt(host, 2, t0), FRAGMENT_PROFILES[2], "attempt 2: raw TCP segmentation");
+assert.deepEqual(fragmentForAttempt(host, 3, t0), FRAGMENT_PROFILES[3], "attempt 3: unfragmented fallback");
+noteFragmentSuccess(host, FRAGMENT_PROFILES[2], t0);
+assert.equal(fragmentForAttempt(host, 0, t0 + 1000).mode, "tcp", "winning strategy promoted to attempt 0");
+assert.equal(fragmentForAttempt(host, 1, t0 + 1000).mode, "tlshello", "remaining strategies still follow on retries");
+assert.equal(fragmentForAttempt(host, 0, t0 + 6 * 60_000).mode, "tlshello", "expired memory reverts to primary profile");
+setAntiDpi(false);
+assert.equal(fragmentForAttempt(host, 0, t0).enabled, false, "global off disables all escalation attempts");
+setAntiDpi(true);
+useFragment(() => ({ ...DEFAULT_FRAGMENT }));
+resetFragmentMemory();
 
 // 5. Live end-to-end TLS server with a raw TCP wire-tap verifying fragmentation on the wire
 const dir = mkdtempSync(path.join(os.tmpdir(), "ramanfox-frag-"));

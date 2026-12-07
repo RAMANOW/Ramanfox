@@ -9,7 +9,7 @@ import tls from "node:tls";
 import type { Duplex } from "node:stream";
 import { log } from "./log.js";
 import { relayRequest, type RelayConfig } from "./httprelay.js";
-import { connectFragmentedTls, ensureFragmentBridge, fragmentOn } from "./fragment.js";
+import { connectFragmentedTls, ensureFragmentBridge, fragmentForAttempt, fragmentOn, noteFragmentSuccess } from "./fragment.js";
 
 export const GUARDIAN_HOST = "vpn.mozilla.org";
 
@@ -237,14 +237,21 @@ export async function dialFirst(host: string, port: number, signal?: AbortSignal
     if (secure && fragmentOn()) await ensureFragmentBridge();
     const lookup = new Promise<dns.LookupAddress[]>((resolve, reject) => dns.lookup(host, { all: true }, (err, a) => (err ? reject(err) : resolve(a))));
     const found = await Promise.race([lookup, quitted]); // a lookup given up on goes on, its answer unused
+    let idx = 0;
+    const sockFrag = new Map<net.Socket, ReturnType<typeof fragmentForAttempt>>();
     socks = [...new Set(found.map((a) => a.address))].flatMap((address) =>
       Array.from({ length: each }, () => {
         if (!secure) return net.connect({ host: address, port });
         if (!fragmentOn()) return tls.connect({ ...secure, host: address, port });
-        return connectFragmentedTls(net.connect({ host: address, port }), secure);
+        const frag = fragmentForAttempt(secure.servername ?? host, idx++);
+        const s = connectFragmentedTls(net.connect({ host: address, port }), secure, frag);
+        sockFrag.set(s, frag);
+        return s;
       }),
     );
     const first = await Promise.any(socks.map((s) => once(s, secure ? "secureConnect" : "connect").then(() => s)));
+    const wonFrag = sockFrag.get(first);
+    if (wonFrag) noteFragmentSuccess(secure?.servername ?? host, wonFrag);
     for (const s of socks) if (s !== first) s.destroy();
     return first;
   } catch (err) {

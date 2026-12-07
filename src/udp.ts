@@ -14,7 +14,7 @@ import { route } from "./split.js";
 import { blocked } from "./blocker.js";
 import { count } from "./traffic.js";
 import { log } from "./log.js";
-import { connectFragmentedTls, ensureFragmentBridge, fragmentOn } from "./fragment.js";
+import { connectFragmentedTls, ensureFragmentBridge, fragmentForAttempt, fragmentOn, noteFragmentSuccess } from "./fragment.js";
 import { dialFirst, passRefused } from "./guardian.js";
 
 // ── Wire formats ────────────────────────────────────────────────────────────────────────────────────────────────
@@ -119,8 +119,9 @@ function sessionTo(server: Server): Promise<http2.ClientHttp2Session> {
         socket.destroy(); // closed while it dialled
         throw new Error("closed");
       }
+      const frag = fragmentForAttempt(server.hostname, 0);
       const session = (mine.session = http2.connect(`https://${server.hostname}:${server.port}`, {
-        createConnection: () => connectFragmentedTls(socket, { servername: server.hostname, ALPNProtocols: ["h2"] }),
+        createConnection: () => connectFragmentedTls(socket, { servername: server.hostname, ALPNProtocols: ["h2"] }, frag),
         settings: { initialWindowSize: 1 << 20 },
       }));
       const gone = () => void (h2 === mine && (h2 = null));
@@ -128,7 +129,11 @@ function sessionTo(server: Server): Promise<http2.ClientHttp2Session> {
       session.unref(); // an idle session never keeps foxhole running
       // extended CONNECT (:protocol) is only asked for once the server's SETTINGS allow it
       return new Promise<http2.ClientHttp2Session>((resolve, reject) => {
-        session.once("remoteSettings", (s) => (s.enableConnectProtocol ? resolve(session) : reject(new Error("the VPN server doesn't take connect-udp"))));
+        session.once("remoteSettings", (s) => {
+          noteFragmentSuccess(server.hostname, frag);
+          if (s.enableConnectProtocol) resolve(session);
+          else reject(new Error("the VPN server doesn't take connect-udp"));
+        });
         session.once("close", () => reject(new Error("closed")));
       });
     }),

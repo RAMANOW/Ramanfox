@@ -102,6 +102,70 @@ export function setAntiDpi(enabled: boolean): void {
 /** Whether Anti-DPI fragmentation is currently turned on. */
 export const antiDpiOn = (): boolean => fragmentOn();
 
+// ── Adaptive multi-strategy escalation ───────────────────────────────────────────────────────────────────────────
+// Different DPI middleboxes respond differently: standard TLS record splitting works on most,
+// stricter boxes need smaller micro-fragments around SNI, some edge boxes prefer raw TCP segment
+// splitting (keeping a single TLS record header), and non-DPI networks with hostile middleboxes
+// can fall back to unfragmented TLS as a last resort. Per-host memory caches whichever strategy
+// succeeded most recently for 5 minutes so subsequent connections succeed on attempt 0.
+
+export const FRAGMENT_PROFILES: readonly Readonly<FragmentConfig>[] = Object.freeze([
+  DEFAULT_FRAGMENT, // 0: standard TLS ClientHello record splitting + SNI split (10-40 B, 5-15 ms)
+  Object.freeze({ enabled: true, mode: "tlshello", minLength: 4, maxLength: 14, minIntervalMs: 10, maxIntervalMs: 25, splitSni: true }), // 1: aggressive micro-fragmentation
+  Object.freeze({ enabled: true, mode: "tcp", minLength: 10, maxLength: 30, minIntervalMs: 5, maxIntervalMs: 15, splitSni: true }), // 2: raw TCP segmentation + SNI split
+  Object.freeze({ enabled: false, mode: "off", minLength: 10, maxLength: 40, minIntervalMs: 0, maxIntervalMs: 0, splitSni: false }), // 3: unfragmented fallback
+]);
+
+const MEMORY_TTL_MS = 5 * 60_000;
+const MEMORY_MAX_HOSTS = 128;
+const winningProfile = new Map<string, { cfg: FragmentConfig; at: number }>();
+
+const profileKey = (c: FragmentConfig) => `${c.enabled}:${c.mode}:${c.minLength}:${c.maxLength}:${c.minIntervalMs}:${c.maxIntervalMs}:${c.splitSni}`;
+
+/**
+ * Picks the Anti-DPI strategy for `attempt` (0, 1, 2, …) to `host`:
+ * - If Anti-DPI is disabled globally, always returns the disabled config.
+ * - Starts with the last winning strategy for `host` (within MEMORY_TTL_MS) or the primary config,
+ *   then escalates through the remaining FRAGMENT_PROFILES on retries / parallel route races.
+ */
+export function fragmentForAttempt(host: string, attempt: number, now = Date.now()): FragmentConfig {
+  const base = currentFragment();
+  if (!fragmentOn(base)) return base;
+
+  const key = host.toLowerCase();
+  const cached = winningProfile.get(key);
+  const preferred = cached && now - cached.at < MEMORY_TTL_MS ? cached.cfg : base;
+
+  const order: FragmentConfig[] = [preferred];
+  const seen = new Set<string>([profileKey(preferred)]);
+  for (const p of [base, ...FRAGMENT_PROFILES]) {
+    const pk = profileKey(p);
+    if (!seen.has(pk)) {
+      seen.add(pk);
+      order.push(p);
+    }
+  }
+  const idx = Math.max(0, Math.floor(attempt)) % order.length;
+  return order[idx];
+}
+
+/** Records that `cfg` completed a TLS handshake to `host`, promoting it to attempt 0 for MEMORY_TTL_MS. */
+export function noteFragmentSuccess(host: string, cfg: FragmentConfig, now = Date.now()): void {
+  if (!host) return;
+  const key = host.toLowerCase();
+  winningProfile.delete(key);
+  winningProfile.set(key, { cfg: normalizeFragment(cfg), at: now });
+  if (winningProfile.size > MEMORY_MAX_HOSTS) {
+    const oldest = winningProfile.keys().next().value;
+    if (oldest !== undefined) winningProfile.delete(oldest);
+  }
+}
+
+/** Clears cached per-host Anti-DPI strategy memory (mainly for tests or network resets). */
+export function resetFragmentMemory(): void {
+  winningProfile.clear();
+}
+
 /** Inclusive integer in [min, max]. */
 export type RandFn = (min: number, max: number) => number;
 const defaultRand: RandFn = (min, max) => (min >= max ? min : randomInt(min, max + 1));

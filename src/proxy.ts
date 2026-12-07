@@ -19,7 +19,7 @@ import { IP_HOST, TRACE_HOST } from "./netinfo.js";
 import { relayServe, fakeName, realIp, setDirectTo, setDirectDial, setAroundTun, type AroundTun } from "./relaymode.js";
 import { udpAssociate, closeUdp } from "./udp.js";
 import { passRefused, useTunnel, tunnelInUse } from "./guardian.js";
-import { connectFragmentedTls, ensureFragmentBridge, fragmentOn } from "./fragment.js";
+import { connectFragmentedTls, ensureFragmentBridge, fragmentForAttempt, fragmentOn, noteFragmentSuccess, type FragmentConfig } from "./fragment.js";
 
 // Throttled stderr: a browser opens many connections, so don't repeat the same
 // failure more than once every few seconds.
@@ -190,10 +190,11 @@ async function dialServer(server: Upstream, ms: number, local: SocketOpts = {}, 
   if (fragmentOn()) await ensureFragmentBridge();
   const addresses = await addressesOf(server.ip ?? server.hostname, local.family ?? 0, ms);
   return new Promise<Dialled>((resolve, reject) => {
-    type Route = { raw: net.Socket; up?: tls.TLSSocket; tcp?: number; hello?: number; dead?: boolean; fail?: (err: Error) => void };
+    type Route = { raw: net.Socket; up?: tls.TLSSocket; frag?: FragmentConfig; tcp?: number; hello?: number; dead?: boolean; fail?: (err: Error) => void };
     const routes: Route[] = [];
     const ready: Route[] = []; // connected, their handshake not begun
     let shaking = 0; // handshakes under way
+    let attempt = 0; // escalates Anti-DPI strategy across stalled/failed routes
     let hurry = false; // the one under way has had HELLO_MS: the next connected begins its own at once
     let settled = false;
     let stall: NodeJS.Timeout | undefined;
@@ -204,6 +205,7 @@ async function dialServer(server: Upstream, ms: number, local: SocketOpts = {}, 
       clearTimeout(stall);
       for (const r of routes) if (r !== win) (r.up ?? r.raw).destroy();
       if (!win?.up) return reject(err ?? new Error("connection failed"));
+      if (win.frag) noteFragmentSuccess(server.hostname, win.frag);
       win.up.removeListener("error", win.fail!); // the caller's own, from here on
       resolve({ up: win.up, tcp: win.tcp!, hello: win.hello });
     };
@@ -224,7 +226,9 @@ async function dialServer(server: Upstream, ms: number, local: SocketOpts = {}, 
       hurry = false;
       shaking++;
       const sent = Date.now();
-      const up = connectFragmentedTls(r.raw, { servername: server.hostname, ALPNProtocols: ["http/1.1"] });
+      const frag = fragmentForAttempt(server.hostname, attempt++);
+      r.frag = frag;
+      const up = connectFragmentedTls(r.raw, { servername: server.hostname, ALPNProtocols: ["http/1.1"] }, frag);
       r.up = up;
       // its first keys (TLS 1.3's, from the server's hello): the server's own round trip, whatever else is on the line
       if (timed) up.once("keylog", () => (r.hello ??= Date.now() - sent));
@@ -332,7 +336,7 @@ function topUp(server: Upstream): void {
 }
 
 /** Closes the ready connections; `next`: the server the next ones are to, if any. */
-export function closeWarm(next = ""): void {
+function closeWarm(next = ""): void {
   for (const up of warm) up.destroy();
   warm.clear();
   warmFor = next;
