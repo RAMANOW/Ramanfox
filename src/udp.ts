@@ -7,7 +7,6 @@
 import dgram from "node:dgram";
 import http2 from "node:http2";
 import net from "node:net";
-import tls from "node:tls";
 import type { Connection } from "./connection.js";
 import type { Server } from "./serverlist.js";
 import { nameOf } from "./dns.js";
@@ -15,6 +14,7 @@ import { route } from "./split.js";
 import { blocked } from "./blocker.js";
 import { count } from "./traffic.js";
 import { log } from "./log.js";
+import { connectFragmentedTls, ensureFragmentBridge, fragmentOn } from "./fragment.js";
 import { dialFirst, passRefused } from "./guardian.js";
 
 // ── Wire formats ────────────────────────────────────────────────────────────────────────────────────────────────
@@ -112,13 +112,15 @@ function sessionTo(server: Server): Promise<http2.ClientHttp2Session> {
   closeUdp();
   const mine: NonNullable<typeof h2> = {
     key,
-    ready: dialFirst(server.ip ?? server.hostname, server.port, undefined, 15_000, 4).then((socket) => {
+    ready: (fragmentOn() ? ensureFragmentBridge() : Promise.resolve(0))
+      .then(() => dialFirst(server.ip ?? server.hostname, server.port, undefined, 15_000, 4))
+      .then((socket) => {
       if (h2 !== mine) {
         socket.destroy(); // closed while it dialled
         throw new Error("closed");
       }
       const session = (mine.session = http2.connect(`https://${server.hostname}:${server.port}`, {
-        createConnection: () => tls.connect({ socket, servername: server.hostname, ALPNProtocols: ["h2"] }),
+        createConnection: () => connectFragmentedTls(socket, { servername: server.hostname, ALPNProtocols: ["h2"] }),
         settings: { initialWindowSize: 1 << 20 },
       }));
       const gone = () => void (h2 === mine && (h2 = null));

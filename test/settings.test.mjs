@@ -85,6 +85,9 @@ assert.equal(parseSettings("{}").hiddenSites, undefined, "none: no key");
 // Usage monitor off for good: false, or no key (on)
 assert.equal(parseSettings(JSON.stringify({ countSites: false })).countSites, false);
 for (const v of [true, 0, "false", null]) assert.ok(!("countSites" in parseSettings(JSON.stringify({ countSites: v }))), `countSites ${JSON.stringify(v)}: on, no key`);
+// Anti-DPI TLS fragmentation: on by default (no key), false when turned off
+assert.equal(parseSettings(JSON.stringify({ antiDpi: false })).antiDpi, false);
+for (const v of [true, 0, "false", null]) assert.ok(!("antiDpi" in parseSettings(JSON.stringify({ antiDpi: v }))), `antiDpi ${JSON.stringify(v)}: on, no key`);
 assert.deepEqual(withHidden(["a.com"], "b.com", true), ["a.com", "b.com"]);
 assert.deepEqual(withHidden(["a.com"], "a.com", true), ["a.com"], "hiding twice: once");
 assert.equal(withHidden(["a.com"], "a.com", false), undefined, "the last one shown: none");

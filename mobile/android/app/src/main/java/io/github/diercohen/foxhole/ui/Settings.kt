@@ -146,6 +146,7 @@ fun ColumnScope.Settings(s: State, nav: Nav) {
     }
     s.motion?.let { m -> Group(i++, key) { ReduceMotion(m) } }
     if (SHOW_NET && !tv) Group(i++, key) { Net(s) }
+    Group(i++, key) { AntiDpi(s) } // Raman Fox: Anti-DPI TLS ClientHello fragmentation, on by default
     val share = s.settings.share
     Group(i++, key, line = false, bottom = 0.dp) { AppsProxy(s) } // Raman Fox: off by default
     Group(i++, key, line = false, bottom = 0.dp) { Share(s) }
@@ -238,6 +239,22 @@ private fun ColumnScope.Net(s: State) {
     Key(plain(w.t("""<span class="k">Other networks</span>{}""", "")), Modifier.fillMaxWidth().padding(bottom = 2.dp))
     for ((n, r) in others) ChipBtn("$n · ${if (r == "connect") w.t("Connect") else w.t("Pause")} ✕") { Client.fire("setNetRule", n, null) }
   }
+}
+
+/**
+ * Raman Fox: Anti-DPI TLS ClientHello fragmentation (fragment.ts; the core's setAntiDpi). On by default: splits the
+ * initial TLS ClientHello across small TLS records and TCP packets (splitting inside the SNI) so DPI filters can't read
+ * the server name.
+ */
+@Composable
+private fun ColumnScope.AntiDpi(s: State) {
+  val w = LocalWords.current
+  val on = s.settings.antiDpi
+  SwitchLine(
+    { IconLabel(R.drawable.ic_shield, w.t("Anti-DPI (TLS fragment)")) },
+    if (on) w.t("Splits the TLS handshake across small packets so DPI filters can't read the server name.") else w.t("Off: connects straight without splitting the TLS handshake."),
+    on, w.t("Anti-DPI (TLS fragment)"),
+  ) { Client.fire("setAntiDpi", !on) }
 }
 
 /**

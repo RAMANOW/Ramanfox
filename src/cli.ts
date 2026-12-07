@@ -18,6 +18,7 @@ import { firewallHint, lanIp } from "./netinfo.js";
 import { useSplit, splitSummary, type Split } from "./split.js";
 import { useBlocker, blockerOf, refreshBlocker } from "./blocker.js";
 import { useYoutube } from "./youtube.js";
+import { DEFAULT_FRAGMENT, useFragment } from "./fragment.js";
 import { runGlobal, directPriv, isPrivileged, dialHost, staleCleanupScript, parseDefaultRoute } from "./global.js";
 import { loadSettings, proxyHost, loginFor, type Settings } from "./settings.js";
 import { restoreWindows, serveElevated, HELPER_CMD } from "./global-win32.js";
@@ -764,9 +765,11 @@ async function main() {
     return void console.log(envLines(`127.0.0.1:${loadSettings().port}`).join("\n"));
   }
   checkUpdate(); // fire while the command runs; shown afterwards
-  useRelay(loadRelay(loadSettings())); // where vpn.mozilla.org is blocked, relay Guardian's control calls (httprelay.ts)
-  setCounting(loadSettings().countSites !== false); // Data's "Usage monitor", unless it's off for good
-  const cmd = process.argv.slice(2).find((a) => a !== "--verbose") ?? "tui"; // --verbose can go anywhere
+  const startupSettings = loadSettings();
+  useRelay(loadRelay(startupSettings)); // where vpn.mozilla.org is blocked, relay Guardian's control calls (httprelay.ts)
+  setCounting(startupSettings.countSites !== false); // Data's "Usage monitor", unless it's off for good
+  useFragment(() => ({ ...DEFAULT_FRAGMENT, enabled: !process.argv.includes("--no-anti-dpi") && startupSettings.antiDpi !== false }));
+  const cmd = process.argv.slice(2).find((a) => a !== "--verbose" && a !== "--no-anti-dpi") ?? "tui"; // flags can go anywhere
   if (cmd === "-v" || cmd === "--version" || cmd === "version") {
     await checkUpdate();
     console.log(versionLines().join("\n"));

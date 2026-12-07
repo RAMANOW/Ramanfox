@@ -131,6 +131,7 @@ data class Settings(
   val lang: String?,
   val sort: String = "speed", // how the Locations are listed (controller.js setSort): "speed" (the default), "free" or "name"
   val appsProxy: Boolean = false, // Raman Fox: the proxy open to other apps on this phone (Settings); off, whole-system mode's alone
+  val antiDpi: Boolean = true, // Raman Fox: Anti-DPI TLS ClientHello fragmentation (Settings); on by default
 )
 
 @Immutable data class ShareTg(val link: String, val qr: Qr?)
@@ -420,6 +421,7 @@ data class State(
           st.optBoolean("share"), st.optInt("port", 1080), st.optString("username"), st.optString("password"),
           st.obj("relay")?.let { Relay(it.optString("deploymentId"), it.optBoolean("set")) }, st.str("lang"), st.str("sort") ?: "speed",
           st.optBoolean("appsProxy"),
+          st.optBoolean("antiDpi", true),
         ),
         lanIp = o.str("lanIp"),
         shareTg = o.obj("shareTg")?.let { ShareTg(it.optString("link"), Qr.of(it.obj("qr"))) },

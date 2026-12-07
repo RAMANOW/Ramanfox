@@ -23,7 +23,8 @@ import { network, publicIp, lanIp, firewallHint } from "./dist/netinfo.js";
 import { helperFor, helperInstalled, helperReady } from "./dist/helper.js";
 import { loadSettings, saveSettings, proxyHost, validPort, loginFor, telegramLink, onJoin, ruleable, withNetRule, withHidden } from "./dist/settings.js";
 import { startTokenReceiver, loadSavedToken, saveToken, forgetToken, tokenProblem } from "./dist/tokenserver.js";
-import { startProxy, onProxyWarning, onServerTrouble, checkSite, checkVpn, VpnCheckError, netState, onNetState, reach, watchReach, NET_CUT } from "./dist/proxy.js";
+import { startProxy, onProxyWarning, onServerTrouble, checkSite, checkVpn, VpnCheckError, netState, onNetState, reach, watchReach, NET_CUT, closeWarm } from "./dist/proxy.js";
+import { DEFAULT_FRAGMENT, useFragment } from "./dist/fragment.js";
 import { ServerCheck, sortLocations, FASTEST_CODE } from "./dist/servercheck.js";
 import { startSmartDns, smartDnsHost, smartDnsProblem } from "./dist/smartdns.js";
 import { startGateway } from "./dist/gateway.js";
@@ -236,6 +237,7 @@ export class Controller extends EventEmitter {
   /** connect: to the last location, on a start at login or a restart (opened by hand, it waits for the user); global: going on to whole-system mode. */
   async start({ connect = false, global = false } = {}) {
     useRelay(this.#relay()); // where vpn.mozilla.org is blocked, relay Guardian's control calls (httprelay.ts)
+    useFragment(() => ({ ...DEFAULT_FRAGMENT, enabled: this.#settings.antiDpi !== false })); // Raman Fox: Anti-DPI TLS ClientHello fragmentation
     useSplit(() => this.#settings.split); // live: a change applies to the next connection
     setCounting(this.#settings.countSites !== false); // the Data sheet's Usage monitor, unless it's off for good
     useBlocker(() => blockerOf(this.#settings.blocker)); // Shield's, live too
@@ -1688,6 +1690,11 @@ export class Controller extends EventEmitter {
     return this.#changeSetting({ appsProxy: on === true });
   }
 
+  /** Raman Fox: Anti-DPI TLS ClientHello fragmentation (fragment.ts); on by default, saved as false when off. */
+  setAntiDpi(on) {
+    return this.#changeSetting({ antiDpi: on === false ? false : undefined });
+  }
+
   /** Settings → On this network: what joining `net` does from now on ("connect", "pause", or null for nothing). */
   setNetRule(net, rule) {
     if (ruleable(net)) return this.#changeSetting({ networks: withNetRule(this.#settings.networks, net, rule) });
@@ -1877,6 +1884,7 @@ export class Controller extends EventEmitter {
   /** Saves a change and applies it: a new address or port restarts a running proxy. */
   async #changeSetting(patch) {
     const next = { ...this.#settings, ...patch };
+    if (next.antiDpi === undefined) delete next.antiDpi;
     try {
       saveSettings(next);
     } catch (err) {
@@ -1884,6 +1892,7 @@ export class Controller extends EventEmitter {
     }
     this.#settings = next;
     this.#settingsNote = null;
+    if ("antiDpi" in patch) closeWarm(); // Raman Fox: new connections apply the new Anti-DPI setting at once
     if ("relay" in patch) {
       if (!next.relay) (this.#relayTests++, (this.#relayTest = null));
       this.#relayOld = false; // another relay, or none: what's known of the old one's script is no more
@@ -2639,7 +2648,7 @@ export class Controller extends EventEmitter {
       // the relay's auth key stays in the main process, out of the window; the id (it's in a URL) and whether a key is set are shown
       helper: ["linux", "darwin", "win32"].includes(process.platform) ? helperInstalled() : null, // null: no network helper here
       wantGlobal: !this.#settings.proxyOnly, // the mode shown while off
-      settings: { ...this.#settings, relay: this.#settings.relay ? { deploymentId: this.#settings.relay.deploymentId, set: true } : null },
+      settings: { ...this.#settings, antiDpi: this.#settings.antiDpi !== false, relay: this.#settings.relay ? { deploymentId: this.#settings.relay.deploymentId, set: true } : null },
       lanIp: lanIp(),
       shareTg: this.#telegram(),
       smartDns: SMART_DNS ? { on: !!this.#smartDns, error: this.#smartDnsError, yields: this.#smartDnsYields } : null, // null: not on a phone

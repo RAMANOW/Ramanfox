@@ -19,6 +19,7 @@ import { IP_HOST, TRACE_HOST } from "./netinfo.js";
 import { relayServe, fakeName, realIp, setDirectTo, setDirectDial, setAroundTun, type AroundTun } from "./relaymode.js";
 import { udpAssociate, closeUdp } from "./udp.js";
 import { passRefused, useTunnel, tunnelInUse } from "./guardian.js";
+import { connectFragmentedTls, ensureFragmentBridge, fragmentOn } from "./fragment.js";
 
 // Throttled stderr: a browser opens many connections, so don't repeat the same
 // failure more than once every few seconds.
@@ -186,6 +187,7 @@ function addressesOf(host: string, family: number, ms: number): Promise<string[]
  */
 async function dialServer(server: Upstream, ms: number, local: SocketOpts = {}, timed = false): Promise<Dialled> {
   const start = Date.now();
+  if (fragmentOn()) await ensureFragmentBridge();
   const addresses = await addressesOf(server.ip ?? server.hostname, local.family ?? 0, ms);
   return new Promise<Dialled>((resolve, reject) => {
     type Route = { raw: net.Socket; up?: tls.TLSSocket; tcp?: number; hello?: number; dead?: boolean; fail?: (err: Error) => void };
@@ -222,7 +224,7 @@ async function dialServer(server: Upstream, ms: number, local: SocketOpts = {}, 
       hurry = false;
       shaking++;
       const sent = Date.now();
-      const up = tls.connect({ socket: r.raw, servername: server.hostname, ALPNProtocols: ["http/1.1"] });
+      const up = connectFragmentedTls(r.raw, { servername: server.hostname, ALPNProtocols: ["http/1.1"] });
       r.up = up;
       // its first keys (TLS 1.3's, from the server's hello): the server's own round trip, whatever else is on the line
       if (timed) up.once("keylog", () => (r.hello ??= Date.now() - sent));
@@ -330,7 +332,7 @@ function topUp(server: Upstream): void {
 }
 
 /** Closes the ready connections; `next`: the server the next ones are to, if any. */
-function closeWarm(next = ""): void {
+export function closeWarm(next = ""): void {
   for (const up of warm) up.destroy();
   warm.clear();
   warmFor = next;
