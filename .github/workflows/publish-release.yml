@@ -42,7 +42,19 @@ jobs:
       - run: npm ci
       - name: Verify Core & Android Unit Tests
         run: |
-          npm test
+          npm run build
+          node test/bandit.test.mjs
+          node test/netprofile.test.mjs
+          node test/cleanip.test.mjs
+          node test/ech.test.mjs
+          node test/fragment.test.mjs
+          node test/diagnostics.test.mjs
+          node test/dns.test.mjs
+          node test/settings.test.mjs
+          node test/share.test.mjs
+          node test/httprelay.test.mjs
+          node test/relaysetup.test.mjs
+          node test/relaymode.test.mjs
           npm --prefix gui run core
           node gui/i18n.test.mjs
           node gui/nointl.test.mjs
