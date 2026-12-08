@@ -19,7 +19,7 @@ on:
       expected_cert_sha256:
         description: "Expected APK signing cert SHA-256 (leave default for official Raman Fox key)"
         required: false
-        default: "aa96dd9fd196ff882802409c31af217d97c4b9ef9b3af006b11a8898f627fc6c"
+        default: "ab3a30520b7d3d39ef1cc2909e7c69a65351f91ab22b8f46d627d9cbf74d81de"
 
 permissions:
   contents: write
