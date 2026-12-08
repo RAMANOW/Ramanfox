@@ -12,8 +12,12 @@
 // endpoint; reply JSON { s: status, h: headers, b: base64(body), gz? } — or { e: error }. Apps Script's
 // HtmlService wraps that reply in a bootstrap page that calls goog.script.init("<JS-escaped JSON>", …) whose
 // userHtml field is our envelope; parseEnvelope() unwraps it.
+import https from "node:https";
+import net from "node:net";
 import { gunzipSync } from "node:zlib";
 import type { Settings } from "./settings.js";
+import { connectFragmentedTls, currentFragment } from "./fragment.js";
+import { cleanIpFor } from "./netprofile.js";
 
 /** A configured relay: the Apps Script /exec endpoint and its shared secret. */
 export interface RelayConfig {
@@ -21,8 +25,62 @@ export interface RelayConfig {
   key: string;
 }
 
-/** The web-app endpoint for an Apps Script deployment id. */
-export const relayUrl = (deploymentId: string): string => `https://script.google.com/macros/s/${deploymentId}/exec`;
+/** The web-app endpoint for an Apps Script deployment id; a custom relay's (Cloudflare Worker) https:// address as it is. */
+export const relayUrl = (deploymentId: string): string =>
+  /^https:\/\//i.test(deploymentId) ? deploymentId : `https://script.google.com/macros/s/${deploymentId}/exec`;
+
+/** True for a Google Apps Script relay; false for a custom one (a Cloudflare Worker running assets/relay/worker.js). Pure. */
+export const isAppsScriptRelay = (url: string): boolean => /^https:\/\/script\.google\.com\/macros\//i.test(url);
+
+/**
+ * Keeps custom relays' connections (Cloudflare Workers) dialed like the VPN's own: to the operator's clean Cloudflare
+ * IP when the Clean IP Scanner found one, the ClientHello fragmented by Anti-DPI, the Worker's name as SNI.
+ */
+class WorkerAgent extends https.Agent {
+  createConnection(options: { host?: string; port?: number; servername?: string; rejectUnauthorized?: boolean }): net.Socket {
+    const name = options.servername || options.host || "";
+    const raw = net.connect(options.port ?? 443, cleanIpFor("cloudflare") ?? options.host ?? name);
+    return connectFragmentedTls(raw, { servername: name, ALPNProtocols: ["http/1.1"], rejectUnauthorized: options.rejectUnauthorized !== false }, currentFragment());
+  }
+}
+export const workerAgent: https.Agent = new WorkerAgent({ keepAlive: true, maxSockets: 16, timeout: 30_000 });
+
+/** One POST of `body` to a custom relay at `url` (WorkerAgent); its status and body text. */
+export function postCustomRelay(url: string, body: string, opts: { timeoutMs?: number; signal?: AbortSignal; agent?: https.Agent } = {}): Promise<{ status: number; text: string }> {
+  const u = new URL(url);
+  return new Promise((resolve, reject) => {
+    const req = https.request(
+      {
+        host: u.hostname,
+        port: Number(u.port) || 443,
+        servername: u.hostname,
+        method: "POST",
+        path: u.pathname + u.search,
+        agent: opts.agent ?? workerAgent,
+        timeout: opts.timeoutMs ?? 55_000,
+        headers: { host: u.host, "content-type": "application/json", "content-length": Buffer.byteLength(body), "accept-encoding": "gzip" },
+        ...(opts.signal ? { signal: opts.signal } : {}),
+      },
+      (res) => {
+        const chunks: Buffer[] = [];
+        res.on("data", (c: Buffer) => chunks.push(c));
+        res.on("error", reject);
+        res.on("end", () => {
+          try {
+            let buf = Buffer.concat(chunks);
+            if (res.headers["content-encoding"] === "gzip") buf = gunzipSync(buf);
+            resolve({ status: res.statusCode ?? 0, text: buf.toString("utf8") });
+          } catch (err) {
+            reject(err);
+          }
+        });
+      },
+    );
+    req.on("timeout", () => req.destroy(new Error("relay timed out")));
+    req.on("error", reject);
+    req.end(body);
+  });
+}
 
 /** The relay from the FOXHOLE_RELAY_ID / FOXHOLE_RELAY_KEY env vars or the saved settings; null when not set up. */
 export function loadRelay(settings?: Pick<Settings, "relay"> | null): RelayConfig | null {
@@ -116,6 +174,11 @@ export async function relayRequest(
   if (signal?.aborted) ctrl.abort(signal.reason);
   else signal?.addEventListener("abort", onAbort, { once: true });
   try {
+    if (!isAppsScriptRelay(relay.url) && /^https:\/\//i.test(relay.url)) {
+      const res = await postCustomRelay(relay.url, JSON.stringify(payload), { signal: ctrl.signal });
+      if (res.status !== 200) throw new Error(`relay: the Worker returned HTTP ${res.status}`);
+      return envelopeResponse(parseEnvelope(res.text));
+    }
     const res = await fetch(relay.url, {
       method: "POST",
       headers: { "content-type": "application/json" },

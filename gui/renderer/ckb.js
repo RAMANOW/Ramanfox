@@ -362,6 +362,20 @@ globalThis.CKB = {
   "International internet cut off · connects by itself once it's back": "ئینتەرنێتی نێودەوڵەتی پچڕاوە · کە گەڕایەوە خۆی پەیوەست دەبێت",
   "Offline · connects by itself once you're back online": "بێ ئینتەرنێت · کە ئینتەرنێت گەڕایەوە خۆی پەیوەست دەبێت",
   "Firefox's free VPN for your whole system. Unofficial, not affiliated with Mozilla.": "VPN ی بەخۆڕایی Firefox بۆ هەموو سیستەمەکەت. نافەرمی، پەیوەندی بە Mozilla وە نییە.",
+  "TLS Padded": "پەدینگی TLS",
+  "Stealth Padded": "شاراوە + پەدینگ",
+  "Clean IPs: {}": "ئایپییە پاکەکان: {}",
+  "Scanning…": "سکانکردن…",
+  "Scan Clean IPs": "سکانی ئایپی پاک",
+  "Export profiles": "دەرکردنی پرۆفایلەکان",
+  "Import profiles": "هێنانی پرۆفایلەکان",
+  "Dead-tunnel watchdog": "چاودێری تونێلی بێدەنگ",
+  "Detect silent ISP blackholes on idle tunnels and reconnect automatically.": "دۆزینەوەی پچڕانی بێدەنگی تونێل لەلایەن ئۆپەرەیتەرەوە و دووبارە پەیوەندیکردنەوەی خۆکار.",
+  "Auto-connect on boot": "پەیوەندیی خۆکار لە کاتی داگیرساندا",
+  "Connect Raman Fox automatically after your phone restarts.": "پەیوەندیکردنی خۆکاری ڕامان فاکس دوای ڕیستارتبوونی مۆبایلەکەت.",
+  "Copy Cloudflare Worker": "کۆپیکردنی کۆدی Cloudflare Worker",
+  "Auto-switch on quota limit": "گۆڕینی خۆکاری هەژمار لە تەواوبوونی قەبارەدا",
+  "Automatically switch to another signed-in account when your monthly VPN data runs out.": "کاتێک قەبارەی مانگانەی VPN تەواو بوو، خۆکارانە بچۆرە سەر هەژمارە چوونەژوورەوەکەی دیکە.",
 };
 
 /** Countries' names in Sorani where they differ from Persian's (fa.js FA_COUNTRIES has the rest). */

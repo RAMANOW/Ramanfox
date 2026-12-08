@@ -94,6 +94,7 @@ const updater = new Updater({ dir: join(app.getPath("userData"), "update"), down
 const phoneApk = new PhoneApk({ dir: join(app.getPath("userData"), "phone"), ways: () => controller.updateWays(), changed: () => controller.emit("change") });
 const controller = new Controller({
   copy: (text) => clipboard.writeText(text),
+  paste: () => clipboard.readText(),
   updates: updater,
   phoneApk,
   words: (lang) => foxholeWords(lang), // the page the phone opens, in Settings → Language

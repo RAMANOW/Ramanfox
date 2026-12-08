@@ -82,6 +82,36 @@ try {
   assert.equal(c.copyDiagnostics(), true);
   assert.match(copied, /=== Raman Fox Diagnostics ===/);
 
+  // v2.3.0 controls: padded strategies, watchdog, auto-account-switch, start-on-boot, Worker script, profile export/import
+  assert.equal(await c.setFragmentStrategy("tlshello-padded"), true);
+  assert.equal(c.state().settings.fragmentStrategy, "tlshello-padded");
+  assert.equal(await c.setFragmentStrategy("tlshello-stealth-padded"), true);
+  assert.equal(c.state().settings.fragmentStrategy, "tlshello-stealth-padded");
+
+  assert.equal(await c.setTunnelWatchdog(false), true);
+  assert.equal(c.state().settings.tunnelWatchdog, false);
+  assert.equal(await c.setTunnelWatchdog(true), true);
+  assert.equal(c.state().settings.tunnelWatchdog, undefined);
+
+  assert.equal(await c.setAutoAccountSwitch(false), true);
+  assert.equal(c.state().settings.autoAccountSwitch, false);
+  assert.equal(await c.setAutoAccountSwitch(true), true);
+  assert.equal(c.state().settings.autoAccountSwitch, undefined);
+
+  assert.equal(await c.setStartOnBoot(true), true);
+  assert.equal(c.state().settings.startOnBoot, true);
+  assert.equal(await c.setStartOnBoot(false), true);
+  assert.equal(c.state().settings.startOnBoot, undefined);
+
+  const wres = c.copyWorkerScript("TEST_WORKER_KEY_12345");
+  assert.equal(wres.copied, true);
+  assert.match(copied, /TEST_WORKER_KEY_12345/);
+
+  recordLearnedFragment("vpn.mozilla.org", { mode: "tlshello", minLength: 4, maxLength: 14, minIntervalMs: 5, maxIntervalMs: 15, splitSni: true, name: "tlshello-padded" });
+  const expLink = c.exportOperatorProfiles();
+  assert.ok(expLink && expLink.startsWith("foxhole://settings?d="), "exports Smart AI profiles link");
+  assert.equal(await c.importOperatorProfiles(expLink), 0, "re-importing own profiles is a safe no-op");
+
   // Kurdish Sorani (ckb.js) covers every new Settings control key
   const ckb = globalThis.CKB;
   for (const key of [
@@ -89,6 +119,8 @@ try {
     "Anti-DPI & Fragmentation", "Operator profile", "Auto-failover", "Route order",
     "Kill Switch", "Auto-reconnect", "Post-connect network check", "DPI test & diagnostics",
     "Run live DPI test", "Copy diagnostic report", "Stealth", "Reset profile",
+    "TLS Padded", "Stealth Padded", "Scan Clean IPs", "Export profiles", "Import profiles",
+    "Dead-tunnel watchdog", "Auto-connect on boot", "Copy Cloudflare Worker", "Auto-switch on quota limit",
   ]) {
     assert.ok(typeof ckb[key] === "string" && ckb[key].length > 0, `ckb.js translates "${key}"`);
   }

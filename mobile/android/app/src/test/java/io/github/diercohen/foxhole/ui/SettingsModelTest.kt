@@ -132,4 +132,46 @@ class SettingsModelTest {
     assertTrue(dt.dnsPoisoned)
     assertEquals(2, dt.results.size)
   }
+
+  @Test
+  fun parsesV230SettingsCleanIpsAndWorkerRelayUrl() {
+    assertEquals("https://my-relay.workers.dev/", deploymentId("https://my-relay.workers.dev"))
+    assertEquals("https://my-relay.workers.dev/api", deploymentId("https://My-Relay.Workers.Dev/api"))
+    assertNull(deploymentId("http://insecure.workers.dev"))
+    assertNull(deploymentId("https://1.2.3.4/"))
+
+    val json = """
+      {
+        "version": "2.3.0",
+        "settings": {
+          "share": false, "port": 1080, "username": "", "password": "",
+          "fragmentStrategy": "tlshello-stealth-padded",
+          "tunnelWatchdog": false,
+          "autoAccountSwitch": false,
+          "startOnBoot": true
+        },
+        "operator": {
+          "key": "op:irancell", "label": "Irancell (MTN)", "manual": false, "preferRelay": false,
+          "cleanIps": {
+            "fastly": { "ip": "151.101.65.91", "ms": 72 },
+            "google": { "ip": "142.250.186.35", "ms": 95 },
+            "cloudflare": { "ip": "104.16.132.229", "ms": 64 },
+            "at": 1750000000000
+          }
+        },
+        "cleanIp": { "running": true, "report": { "tested": 28, "succeeded": 12 } }
+      }
+    """.trimIndent()
+    val s = State.parse(org.json.JSONObject(json))
+    assertEquals("tlshello-stealth-padded", s.settings.fragmentStrategy)
+    assertFalse(s.settings.tunnelWatchdog)
+    assertFalse(s.settings.autoAccountSwitch)
+    assertTrue(s.settings.startOnBoot)
+    assertEquals("151.101.65.91", s.operator?.cleanIps?.fastly?.ip)
+    assertEquals(72, s.operator?.cleanIps?.fastly?.ms)
+    assertEquals("104.16.132.229", s.operator?.cleanIps?.cloudflare?.ip)
+    assertTrue(s.cleanIp?.running == true)
+    assertEquals(28, s.cleanIp?.tested)
+    assertEquals(12, s.cleanIp?.succeeded)
+  }
 }

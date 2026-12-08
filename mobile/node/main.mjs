@@ -42,6 +42,8 @@ const ACTIONS = new Set([
   "setAntiDpiMode", "setFragmentStrategy", "setOperator", "resetOperatorProfile",
   "setAutoFailover", "setFailoverOrder", "setKillSwitch", "setAutoReconnect",
   "setPostConnectCheck", "runNetworkCheck", "runDpiTest", "copyDiagnostics",
+  "setTunnelWatchdog", "setAutoAccountSwitch", "setStartOnBoot",
+  "scanCleanIps", "exportOperatorProfiles", "importOperatorProfiles", "copyWorkerScript",
 ]);
 
 const app = new net.Socket({ fd: Number(process.argv[2]), readable: true, writable: true });
@@ -147,6 +149,7 @@ const deviceKnown = process.platform === "android" ? ask("device").then((d) => (
 const updater = new Updater({ dir: join(homedir(), "update"), downloads: join(homedir(), "apk"), target: apk || null, ways: () => controller.updateWays(), changed: () => controller.emit("change") });
 const controller = new Controller({
   copy: (text) => void ask("copy", { text }).catch(() => {}),
+  paste: () => ask("paste").catch(() => ""),
   updates: updater,
   words: (lang) => brandT(foxholeWords(lang ?? "fa"), lang ?? "fa"), // Share Foxhole's page, in the phone's Settings → Language
   android: { // the phone's part, and a TV's
@@ -161,6 +164,7 @@ const controller = new Controller({
     apps: () => ask("apps"), // split tunneling's: [{ id: its package, name }] (Phone.kt)
     network: () => ask("network").catch(() => null),
     carrier: () => ask("carrier").catch(() => null),
+    setStartOnBoot: (on) => void ask("setStartOnBoot", { on: !!on }).catch(() => {}),
     // Settings → On this network (controller.js #joined): paused there as the notification's Pause does, so Foxhole
     // keeps running to see the phone leave it
     netPaused: () => !!paused?.net,
@@ -381,6 +385,14 @@ function handle(msg) {
         .then(() => (paused ? resume() : connect()))
         .catch((err) => log(`tile: ${err.message}`))
         .finally(() => ((told = ""), push())); // the tile shows "Connecting…" till it hears
+    case "boot": // BootReceiver.kt: auto-connect after phone boot when enabled in Settings
+      return void started
+        .then(() => {
+          const st = controller.state();
+          if (st.settings?.startOnBoot === true && !st.active && !st.busy) return connect();
+        })
+        .catch((err) => log(`boot: ${err.message}`))
+        .finally(() => push());
     case "switch": // the notification's Switch to…: the location in use got blocked here, and this one works
       return void (typeof msg.code === "string" && connect(msg.code));
     case "disconnect": // paused, the notification just goes

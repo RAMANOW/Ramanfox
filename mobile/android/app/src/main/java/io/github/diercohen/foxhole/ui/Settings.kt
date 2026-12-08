@@ -92,7 +92,16 @@ class SettingsDraft {
 
 /** A Deployment ID, from itself or the web app's URL (app.js deploymentId); null if it's neither. */
 fun deploymentId(text: String): String? {
-  val id = (Regex("""/macros/s/([\w-]+)""").find(text)?.groupValues?.get(1) ?: text).trim()
+  val t = text.trim()
+  if (t.startsWith("https://", ignoreCase = true) && !t.contains("/macros/s/")) {
+    val host = Regex("""^https://([a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+)(?::443)?(/[^?#\s]*)?$""", RegexOption.IGNORE_CASE).matchEntire(t)
+    if (host != null && !Regex("""^[\d.]+$""").matches(host.groupValues[1])) {
+      val path = host.groupValues[2].ifEmpty { "/" }
+      return "https://${host.groupValues[1].lowercase()}$path"
+    }
+    return null
+  }
+  val id = (Regex("""/macros/s/([\w-]+)""").find(t)?.groupValues?.get(1) ?: t).trim()
   return id.takeIf { Regex("""^[\w-]{20,}$""").matches(it) }
 }
 
@@ -243,7 +252,7 @@ private fun InfoBox(toneColor: Color, content: @Composable ColumnScope.() -> Uni
 }
 
 private val ANTI_DPI_MODES = listOf("smart", "auto", "standard", "strong", "off")
-private val FRAG_STRATEGIES = listOf("auto", "tlshello", "tlshello-sni-split", "tlshello-ch-split", "tlshello-stealth", "tcp")
+private val FRAG_STRATEGIES = listOf("auto", "tlshello", "tlshello-sni-split", "tlshello-ch-split", "tlshello-stealth", "tlshello-padded", "tlshello-stealth-padded", "tcp")
 private val OPERATOR_CHOICES = listOf("auto", "irancell", "mci", "rightel", "shatel", "tci", "mobinnet")
 private val FAILOVER_ORDERS = listOf("direct-relay-fronting", "direct-fronting-relay", "relay-fronting-direct")
 
@@ -264,6 +273,8 @@ private fun strategyLabel(id: String?, w: Words): String = when (id) {
   "tlshello-ch-split" -> w.t("Header Split")
   "tlshello-stealth" -> w.t("Stealth")
   "tlshello-stealth-fast" -> w.t("Stealth Fast")
+  "tlshello-padded" -> w.t("TLS Padded")
+  "tlshello-stealth-padded" -> w.t("Stealth Padded")
   "tcp", "tcp-micro" -> w.t("TCP Split")
   "relay-fronting" -> w.t("Relay + Fronting")
   "off" -> w.t("Off")
@@ -333,8 +344,22 @@ private fun ColumnScope.OperatorSection(s: State) {
       ChoiceChip(operatorChoiceLabel(id, w), picked = picked == id) { Client.fire("setOperator", id) }
     }
   }
+  op?.cleanIps?.let { ci ->
+    val parts = buildList {
+      ci.fastly?.let { add("Fastly ${it.ip} (${it.ms}ms)") }
+      ci.google?.let { add("Google ${it.ip} (${it.ms}ms)") }
+      ci.cloudflare?.let { add("Cloudflare ${it.ip} (${it.ms}ms)") }
+    }
+    if (parts.isNotEmpty()) Hint(w.t("Clean IPs: {}", esc(parts.joinToString(" · "))))
+  }
+  val scanning = s.cleanIp?.running == true
   RowBtns {
+    Btn(if (scanning) w.t("Scanning…") else w.t("Scan Clean IPs"), icon = R.drawable.ic_bolt, enabled = !scanning) { Client.fire("scanCleanIps") }
     Btn(w.t("Reset profile"), icon = R.drawable.ic_refresh) { Client.fire("resetOperatorProfile") }
+  }
+  RowBtns {
+    Btn(w.t("Export profiles"), icon = R.drawable.ic_share) { Client.fire("exportOperatorProfiles") }
+    Btn(w.t("Import profiles"), icon = R.drawable.ic_copy) { Client.fire("importOperatorProfiles") }
   }
 }
 
@@ -382,6 +407,20 @@ private fun ColumnScope.StabilitySection(s: State) {
     ar,
     w.t("Auto-reconnect"),
   ) { Client.fire("setAutoReconnect", !ar) }
+  val wd = s.settings.tunnelWatchdog
+  SwitchLine(
+    { IconLabel(R.drawable.ic_shield, w.t("Dead-tunnel watchdog")) },
+    w.t("Detect silent ISP blackholes on idle tunnels and reconnect automatically."),
+    wd,
+    w.t("Dead-tunnel watchdog"),
+  ) { Client.fire("setTunnelWatchdog", !wd) }
+  val boot = s.settings.startOnBoot
+  SwitchLine(
+    { IconLabel(R.drawable.ic_bolt, w.t("Auto-connect on boot")) },
+    w.t("Connect Raman Fox automatically after your phone restarts."),
+    boot,
+    w.t("Auto-connect on boot"),
+  ) { Client.fire("setStartOnBoot", !boot) }
 }
 
 /** Automatic post-connect network check toggle, manual trigger button, and last check report. */
@@ -884,6 +923,9 @@ private fun ColumnScope.RelayForm(s: State, nav: Nav, d: SettingsDraft) {
       }
     }
   }
+  if (!tv) RowBtns {
+    Btn(w.t("Copy Cloudflare Worker"), icon = R.drawable.ic_copy) { Client.fire("copyWorkerScript", d.relayKey) }
+  }
   if (r != null) RowBtns {
     if (!tv) Btn(w.t("Send to a TV or phone"), icon = R.drawable.ic_share) { nav.sendOpen(null, "relay") }
     // Remove goes with the relay: the remote carries on from Get it, shown again (app.js relay-remove)
@@ -991,6 +1033,13 @@ private fun ColumnScope.Accounts(s: State, nav: Nav, d: SettingsDraft) {
       nav.show(DialogId.LOGOUT)
     }) { Client.fire("useAccount", a.id) }
   }
+  val autoSwitch = s.settings.autoAccountSwitch
+  SwitchLine(
+    { IconLabel(R.drawable.ic_refresh, w.t("Auto-switch on quota limit")) },
+    w.t("Automatically switch to another signed-in account when your monthly VPN data runs out."),
+    autoSwitch,
+    w.t("Auto-switch on quota limit"),
+  ) { Client.fire("setAutoAccountSwitch", !autoSwitch) }
   RowBtns {
     // a TV waits for a sign-in from another device; else the choice
     Btn(w.t("Add account"), icon = R.drawable.ic_plus) { nav.show(if (tv) DialogId.TV_WAIT else DialogId.ADD) }

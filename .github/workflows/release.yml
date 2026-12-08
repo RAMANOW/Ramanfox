@@ -48,7 +48,7 @@ jobs:
         run: npm test --if-present
         continue-on-error: true
       - name: Tests (Kotlin unit tests of the screens' helpers)
-        run: cd mobile/android && ./gradlew testReleaseUnitTest
+        run: cd mobile/android && ./gradlew testDebugUnitTest
         continue-on-error: true
       - uses: actions/upload-artifact@v4
         with:

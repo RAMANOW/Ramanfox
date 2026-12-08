@@ -6,6 +6,8 @@ import { viaOf } from "./split.js";
 import { blocked } from "./blocker.js";
 import { caPem } from "./mitm.js";
 import { hot } from "./hot.js";
+import { connectFragmentedTls, currentFragment } from "./fragment.js";
+import { cleanIpFor } from "./netprofile.js";
 
 // A local DNS resolver that forwards every query as DNS-over-HTTPS (RFC 8484)
 // *through the SOCKS proxy*. This keeps name resolution inside the tunnel on
@@ -38,19 +40,136 @@ export function alternatives(address: string, rules: Record<string, string[]>): 
     .filter((a) => net.isIP(a));
 }
 
-/** `lookup`, with the fallback addresses after each one it gives for Mozilla's hosts: Fastly's 151.101 after its 146.75. */
-export function withFastlyFallback(lookup: typeof dns.lookup): typeof dns.lookup {
+// ── Poisoned answers & the encrypted bootstrap resolver ─────────────────────────────────────────────────────────
+// Iran's resolvers answer blocked names with 10.10.34.34-36 (the "peyvandha" block page) or other private/bogon
+// addresses. Such an answer is as good as none: the name is then asked again over DNS-over-HTTPS, straight to the
+// providers' own IPs (no DNS needed to reach them), with the ClientHello fragmented like any other Anti-DPI dial.
+
+/** True for an address no public host has: Iran's 10.10.34.x DNS sinkhole, private, loopback, link-local, CGNAT, 0/8, multicast. Pure. */
+export function isPoisonedDnsIp(ip: string): boolean {
+  if (net.isIP(ip) !== 4) return ip === "::" || ip === "::1" || /^(fe80|fc|fd)/i.test(ip);
+  const [a, b] = ip.split(".").map(Number);
+  return (
+    a === 0 || a === 10 || a === 127 || a >= 224 ||
+    (a === 100 && b >= 64 && b <= 127) ||
+    (a === 169 && b === 254) ||
+    (a === 172 && b >= 16 && b <= 31) ||
+    (a === 192 && b === 168)
+  );
+}
+
+/** DoH providers, each reachable by IP (for the bootstrap) and by name (through the tunnel), tried in this order. */
+export const DOH_PROVIDERS: readonly { host: string; ips: readonly string[] }[] = Object.freeze([
+  Object.freeze({ host: "cloudflare-dns.com", ips: Object.freeze(["1.1.1.1", "1.0.0.1"]) }),
+  Object.freeze({ host: "dns.quad9.net", ips: Object.freeze(["9.9.9.9", "149.112.112.112"]) }),
+  Object.freeze({ host: "dns.google", ips: Object.freeze(["8.8.8.8", "8.8.4.4"]) }),
+]);
+
+/** A DNS query (RD set, one question) for `host`'s `type` records (1: A), with `id`. Pure. */
+export function buildDnsQuery(host: string, type = 1, id = 0x4242): Buffer {
+  const labels = host.replace(/\.$/, "").split(".").filter(Boolean);
+  const qname = Buffer.concat([...labels.map((l) => Buffer.concat([Buffer.from([Math.min(63, l.length)]), Buffer.from(l.slice(0, 63), "latin1")])), Buffer.from([0])]);
+  const head = Buffer.alloc(12);
+  head.writeUInt16BE(id & 0xffff, 0);
+  head.writeUInt16BE(0x0100, 2); // recursion desired
+  head.writeUInt16BE(1, 4);
+  const tail = Buffer.alloc(4);
+  tail.writeUInt16BE(type, 0);
+  tail.writeUInt16BE(1, 2); // IN
+  return Buffer.concat([head, qname, tail]);
+}
+
+/** One DoH POST over a fresh TLS connection to `ip` (SNI `host`), fragmented as Anti-DPI says; rejects after `timeoutMs`. */
+function dohDirect(ip: string, host: string, q: Buffer, timeoutMs: number): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    const raw = net.connect(443, ip);
+    const sock = connectFragmentedTls(raw, { servername: host, ALPNProtocols: ["http/1.1"] }, currentFragment());
+    let buf = Buffer.alloc(0);
+    const timer = setTimeout(() => done(new Error("DoH bootstrap timeout")), timeoutMs);
+    timer.unref?.();
+    const done = (err: Error | null, out?: Buffer) => {
+      clearTimeout(timer);
+      sock.destroy();
+      raw.destroy();
+      if (err) reject(err);
+      else resolve(out!);
+    };
+    sock.once("error", (e) => done(e));
+    sock.once("secureConnect", () =>
+      sock.end(Buffer.concat([
+        Buffer.from(`POST /dns-query HTTP/1.1\r\nHost: ${host}\r\nContent-Type: application/dns-message\r\nAccept: application/dns-message\r\nContent-Length: ${q.length}\r\nConnection: close\r\n\r\n`),
+        q,
+      ])),
+    );
+    sock.on("data", (d: Buffer) => {
+      buf = Buffer.concat([buf, d]);
+      const i = buf.indexOf("\r\n\r\n");
+      if (i < 0) return;
+      const head = buf.toString("latin1", 0, i);
+      if (Number(head.split(" ")[1]) !== 200) return done(new Error(`DoH HTTP ${head.split(" ")[1]}`));
+      const m = head.match(/content-length:\s*(\d+)/i);
+      if (m && buf.length >= i + 4 + Number(m[1])) done(null, buf.subarray(i + 4, i + 4 + Number(m[1])));
+    });
+    sock.once("end", () => {
+      const i = buf.indexOf("\r\n\r\n");
+      if (i >= 0) done(null, buf.subarray(i + 4));
+      else done(new Error("DoH bootstrap: no answer"));
+    });
+  });
+}
+
+/** A resolver of `host`'s IPv4 addresses that never asks the local network. */
+export type BootstrapResolver = (host: string) => Promise<string[]>;
+
+/**
+ * `host`'s IPv4 addresses over DNS-over-HTTPS, straight to each DOH_PROVIDERS IP in turn (the local resolver never
+ * asked), skipping poisoned answers; [] when none of them answers cleanly.
+ */
+export const bootstrapResolve4: BootstrapResolver = async (host) => {
+  const q = buildDnsQuery(host, 1, Math.floor(Math.random() * 0xffff));
+  for (const p of DOH_PROVIDERS) {
+    for (const ip of p.ips) {
+      try {
+        const ips = answerAddrs(await dohDirect(ip, p.host, q, 4000)).map((a) => a.ip).filter((a) => !isPoisonedDnsIp(a));
+        if (ips.length) return [...new Set(ips)];
+      } catch {
+        /* the next provider */
+      }
+    }
+  }
+  return [];
+};
+
+const FASTLY = /^(146\.75\.|151\.101\.)/;
+
+/**
+ * `lookup`, with the fallback addresses after each one it gives for Mozilla's hosts: Fastly's 151.101 after its 146.75.
+ * A poisoned or failed answer (Iran's 10.10.34.x) is asked again through `bootstrap` (encrypted DoH, outside the local
+ * resolver); and a clean Fastly IP the Clean IP Scanner found on this operator goes first when the answer is Fastly's.
+ */
+export function withFastlyFallback(lookup: typeof dns.lookup, bootstrap: BootstrapResolver = bootstrapResolve4): typeof dns.lookup {
   return ((host: string, options: dns.LookupOptions | number | LookupCb, cb?: LookupCb) => {
     if (typeof options === "function") [cb, options] = [options, {}];
     if (!MOZILLA.test(host)) return lookup(host, options as dns.LookupAllOptions, cb as never);
     const opts: dns.LookupOptions = typeof options === "number" ? { family: options } : (options ?? {});
-    lookup(host, { ...opts, all: true }, (err, found) => {
-      if (err) return cb!(err, []);
+    const finish = (found: dns.LookupAddress[]) => {
       const rules = hot()?.fallback ?? FALLBACK;
-      const all = [...found, ...found.flatMap(({ address }) => alternatives(address, rules).map((a) => ({ address: a, family: net.isIP(a) })))]
-        .filter((a, i, list) => list.findIndex((b) => b.address === a.address) === i); // each once, the answer's own first
+      const clean = found.some(({ address }) => FASTLY.test(address)) ? cleanIpFor("fastly") : null;
+      const all = [
+        ...(clean ? [{ address: clean, family: 4 }] : []),
+        ...found,
+        ...found.flatMap(({ address }) => alternatives(address, rules).map((a) => ({ address: a, family: net.isIP(a) }))),
+      ].filter((a, i, list) => list.findIndex((b) => b.address === a.address) === i); // each once, the answer's own first
       if (opts.all) cb!(null, all);
       else cb!(null, all[0].address, all[0].family);
+    };
+    lookup(host, { ...opts, all: true }, (err, found) => {
+      const good = err ? [] : found.filter(({ address }) => !isPoisonedDnsIp(address));
+      if (good.length) return finish(good);
+      bootstrap(host).then(
+        (ips) => (ips.length ? finish(ips.map((address) => ({ address, family: 4 }))) : cb!(err ?? Object.assign(new Error(`poisoned DNS answer for ${host}`), { code: "ENOTFOUND" }), [])),
+        () => cb!(err ?? Object.assign(new Error(`poisoned DNS answer for ${host}`), { code: "ENOTFOUND" }), []),
+      );
     });
   }) as typeof dns.lookup;
 }
@@ -199,14 +318,21 @@ function socksConnect(socksHost: string, socksPort: number, host: string, port: 
 export class DohClient {
   readonly #socksHost: string;
   readonly #socksPort: number;
-  readonly #dohHost: string;
+  /** The providers to fail over to, the asked one first (multi-DoH failover). */
+  readonly #hosts: string[];
+  #at = 0;
   #sock: tls.TLSSocket | null = null;
   #chain: Promise<unknown> = Promise.resolve();
 
   constructor(socksHost: string, socksPort: number, dohHost: string) {
     this.#socksHost = socksHost;
     this.#socksPort = socksPort;
-    this.#dohHost = dohHost;
+    this.#hosts = [dohHost, ...DOH_PROVIDERS.map((p) => p.host).filter((h) => h !== dohHost)];
+  }
+
+  /** The DoH provider asked now (moves to the next one after a provider fails twice in a row). */
+  get host(): string {
+    return this.#hosts[this.#at % this.#hosts.length];
   }
 
   /** Resolves a raw DNS query to a raw DNS answer. Serialised. */
@@ -218,24 +344,29 @@ export class DohClient {
   }
 
   async #doQuery(q: Buffer): Promise<Buffer> {
-    for (let attempt = 0; attempt < 2; attempt++) {
+    // twice on the provider in use (a stale keep-alive), then once on each of the others
+    const tries = 1 + this.#hosts.length;
+    let last: unknown;
+    for (let attempt = 0; attempt < tries; attempt++) {
       try {
         return await this.#request(await this.#ensure(), q);
       } catch (err) {
+        last = err;
         this.#sock?.destroy();
         this.#sock = null;
-        if (attempt === 1) throw err;
+        if (attempt >= 1) this.#at++;
       }
     }
-    throw new Error("unreachable");
+    throw last;
   }
 
   async #ensure(): Promise<tls.TLSSocket> {
     if (this.#sock && !this.#sock.destroyed) return this.#sock;
-    const raw = await socksConnect(this.#socksHost, this.#socksPort, this.#dohHost, 443);
+    const host = this.host;
+    const raw = await socksConnect(this.#socksHost, this.#socksPort, host, 443);
     // in relay mode the proxy answers DoH itself, with a certificate from its own CA (mitm.ts), as made by then
     const ca = caPem();
-    const sock = tls.connect({ socket: raw, servername: this.#dohHost, ALPNProtocols: ["http/1.1"], ...(ca && { ca: [...tls.rootCertificates, ca] }) });
+    const sock = tls.connect({ socket: raw, servername: host, ALPNProtocols: ["http/1.1"], ...(ca && { ca: [...tls.rootCertificates, ca] }) });
     await new Promise<void>((res, rej) => {
       sock.once("secureConnect", res);
       sock.once("error", rej);
@@ -276,7 +407,7 @@ export class DohClient {
       sock.on("data", onData);
       sock.once("error", onErr);
       sock.write(
-        `POST /dns-query HTTP/1.1\r\nHost: ${this.#dohHost}\r\n` +
+        `POST /dns-query HTTP/1.1\r\nHost: ${this.host}\r\n` +
           `Content-Type: application/dns-message\r\nAccept: application/dns-message\r\n` +
           `Content-Length: ${q.length}\r\nConnection: keep-alive\r\n\r\n`,
       );

@@ -10,7 +10,7 @@ import { Connection, RELAY_CODE, CONNECT_LIMIT_MS, timeUp, unlessStopped } from 
 import { FirefoxAuth, FxaError, StaticAuth, destroyToken, fetchAvatar } from "./dist/auth.js";
 import { askAgain, askTv, findTvs, parseTvLink, sendToTv, waitForSignIn, TV_PORT } from "./dist/tvpair.js";
 import { qrSvgPath } from "./dist/qr.js";
-import { SHARE_PORT, serveShare, shareData, shareLink, parseShared, sharedWhat, importPlan } from "./dist/share.js";
+import { SHARE_PORT, serveShare, shareData, shareLink, exportProfilesLink, parseShared, sharedWhat, importPlan } from "./dist/share.js";
 import { newNotice, noticeShown, onHot, refreshHot } from "./dist/hot.js";
 import { newsLink, newsState, onNews, postImages, postList, postSeen, refreshNews } from "./dist/news.js";
 import { badgeClicked, badges, badgesSeen } from "./dist/badges.js";
@@ -18,14 +18,15 @@ import { AlreadySignedIn, FIREFOX, LOW_DATA, authFor, loadAccounts, peekFirefox,
 import { fetchEntitlement, fetchUsage } from "./dist/guardian.js";
 import { GuardianError, GuardianBlocked, GUARDIAN_HOST, useRelay } from "./dist/guardian.js";
 import { loadRelay, relayUrl } from "./dist/httprelay.js";
-import { STEPS, KEY_PLACEHOLDER, relayTemplate, highlightJs, deploymentId } from "./dist/relaysetup.js";
+import { STEPS, KEY_PLACEHOLDER, relayTemplate, workerScript, newAuthKey, highlightJs, deploymentId } from "./dist/relaysetup.js";
 import { network, publicIp, lanIp, firewallHint } from "./dist/netinfo.js";
 import { helperFor, helperInstalled, helperReady } from "./dist/helper.js";
 import { loadSettings, saveSettings, proxyHost, validPort, loginFor, telegramLink, onJoin, ruleable, withNetRule, withHidden } from "./dist/settings.js";
 import { startTokenReceiver, loadSavedToken, saveToken, forgetToken, tokenProblem } from "./dist/tokenserver.js";
-import { startProxy, onProxyWarning, onServerTrouble, checkSite, checkVpn, VpnCheckError, netState, onNetState, reach, watchReach, NET_CUT, warmUp, closeWarm } from "./dist/proxy.js";
+import { startProxy, onProxyWarning, onServerTrouble, checkSite, checkVpn, VpnCheckError, netState, onNetState, reach, watchReach, NET_CUT, warmUp, closeWarm, lastTunnelActivityAt, refreshWarmPool } from "./dist/proxy.js";
 import { ensureFragmentBridge, useFragment, resolveFragmentConfig, resetFragmentMemory, beginSmartConnect, currentSmartDecision, clearSmartDecision } from "./dist/fragment.js";
-import { setActiveNetwork, setManualOperator, resetOperatorProfile, operatorSummary, flushNetProfiles, recordDirectBlocked, recordSmartArmOutcome } from "./dist/netprofile.js";
+import { setActiveNetwork, setManualOperator, resetOperatorProfile, operatorSummary, flushNetProfiles, recordDirectBlocked, recordSmartArmOutcome, exportNetProfiles, importNetProfiles } from "./dist/netprofile.js";
+import { scanCleanIps } from "./dist/cleanip.js";
 import { postConnectCheck, probeDpi, formatDiagnosticReport } from "./dist/diagnostics.js";
 import { ServerCheck, sortLocations, FASTEST_CODE } from "./dist/servercheck.js";
 import { startSmartDns, smartDnsHost, smartDnsProblem } from "./dist/smartdns.js";
@@ -221,13 +222,21 @@ export class Controller extends EventEmitter {
    * tv: it's a TV (Android TV), which signs in from another device (tvWait); name: the device's.
    */
   #android;
+  #paste;
+  #cleanIpRunning = false;
+  #cleanIpReport = null;
+  #watchdogTimer = null;
+  #watchdogChecking = false;
+  #quotaTried = new Set();
+  #quotaSwitching = false;
 
   /** `connectLimit`: the longest a connect goes on, in ms (CONNECT_LIMIT_MS; tests: less). */
-  constructor({ copy, updates, android = null, openSignIn = null, fileIcon = null, phoneApk = null, words = null, connectLimit = CONNECT_LIMIT_MS }) {
+  constructor({ copy, paste = null, updates, android = null, openSignIn = null, fileIcon = null, phoneApk = null, words = null, connectLimit = CONNECT_LIMIT_MS }) {
     super();
     this.#connectLimit = connectLimit;
     this.#fileIcon = fileIcon;
     this.#copy = copy;
+    this.#paste = paste;
     this.#updates = updates;
     this.#phoneApk = android ? null : phoneApk; // a phone gives its own APK (Share Foxhole)
     this.#wordsFor = words;
@@ -247,6 +256,8 @@ export class Controller extends EventEmitter {
     useRelay(this.#relay()); // where vpn.mozilla.org is blocked, relay Guardian's control calls (httprelay.ts)
     useFragment(() => resolveFragmentConfig(this.#settings.antiDpiMode, this.#settings.fragmentStrategy));
     setManualOperator(this.#settings.operatorOverride ?? null);
+    this.#android?.setStartOnBoot?.(this.#settings.startOnBoot === true);
+    this.#syncWatchdog();
     void ensureFragmentBridge().catch(() => {}); // Raman Fox: pre-start Anti-DPI loopback bridge for zero cold-start delay
     useSplit(() => this.#settings.split); // live: a change applies to the next connection
     setCounting(this.#settings.countSites !== false); // the Data sheet's Usage monitor, unless it's off for good
@@ -877,6 +888,7 @@ export class Controller extends EventEmitter {
     if (plan.split && !this.#saveSplit(plan.split)) throw new Error(this.#splitNote?.text ?? "Couldn't save.");
     if (plan.relay && (await this.#changeSetting({ relay: plan.relay })) !== true) throw new Error(this.#settingsNote?.text ?? "Couldn't save.");
     if (plan.relay) void this.#testRelay(plan.relay, "import");
+    if (plan.profiles?.length) importNetProfiles(plan.profiles);
     log(`settings imported: ${plan.what.join("; ")}`);
     return plan.what;
   }
@@ -1021,6 +1033,7 @@ export class Controller extends EventEmitter {
     if (this.#busy) return this.#say("warn", "wait for it to connect (or disconnect), then switch");
     await this.disconnect();
     this.#saveAccounts({ ...this.#accounts, current: id });
+    this.#quotaTried.clear();
     this.#switchTo = id;
     void this.#resignIn();
   }
@@ -1244,7 +1257,17 @@ export class Controller extends EventEmitter {
 
   /** Re-reads the data used, quietly: a failed check keeps what's shown. */
   #refreshUsage() {
-    this.#conn?.refreshUsage().then(() => this.#changed(), (err) => !this.#blockedTold && this.#saysBlocked(err) && this.#changed());
+    this.#conn?.refreshUsage().then(
+      () => {
+        const u = this.#conn?.usage;
+        if (u && (u.unlimited || u.remaining > 0)) this.#quotaTried.clear();
+        if (this.#active && !this.#relayOn() && u && !u.unlimited && u.remaining <= 0) {
+          void this.#switchAccountForQuota(this.#viaFastest ? FASTEST_CODE : this.#active.code);
+        }
+        this.#changed();
+      },
+      (err) => !this.#blockedTold && this.#saysBlocked(err) && this.#changed(),
+    );
   }
 
   /**
@@ -1450,6 +1473,8 @@ export class Controller extends EventEmitter {
         } else if (err instanceof GuardianError && err.status === 403) {
           this.#setEntitled(false, true);
           this.#say("error", "this account hasn't turned on Firefox's VPN yet");
+        } else if (this.#quotaExceeded(err) && this.#canSwitchAccountForQuota()) {
+          void this.#switchAccountForQuota(target);
         } else {
           const blocked = this.#saysBlocked(err);
           // fetch's own message is just "fetch failed"; the network reason is in its cause
@@ -1784,9 +1809,9 @@ export class Controller extends EventEmitter {
     return ok;
   }
 
-  /** Settings → Fragmentation strategy: "auto" | "tlshello" | "tlshello-sni-split" | "tlshello-ch-split" | "tlshello-stealth" | "tcp". */
+  /** Settings → Fragmentation strategy: "auto" | "tlshello" | "tlshello-sni-split" | "tlshello-ch-split" | "tlshello-stealth" | "tlshello-padded" | "tlshello-stealth-padded" | "tcp". */
   async setFragmentStrategy(strategy) {
-    if (!["auto", "tlshello", "tlshello-sni-split", "tlshello-ch-split", "tlshello-stealth", "tcp"].includes(strategy)) return false;
+    if (!["auto", "tlshello", "tlshello-sni-split", "tlshello-ch-split", "tlshello-stealth", "tlshello-padded", "tlshello-stealth-padded", "tcp"].includes(strategy)) return false;
     const ok = await this.#changeSetting({ fragmentStrategy: strategy === "auto" ? undefined : strategy });
     if (ok) {
       closeWarm();
@@ -1852,6 +1877,98 @@ export class Controller extends EventEmitter {
   /** Settings → Automatic post-connect network check on/off. */
   setPostConnectCheck(on) {
     return this.#changeSetting({ postConnectCheck: on === false ? false : undefined });
+  }
+
+  /** Settings → Silent dead-tunnel watchdog on/off. */
+  async setTunnelWatchdog(on) {
+    const ok = await this.#changeSetting({ tunnelWatchdog: on === false ? false : undefined });
+    if (ok) this.#syncWatchdog();
+    return ok;
+  }
+
+  /** Settings → Automatic account switch when VPN data quota runs out. */
+  setAutoAccountSwitch(on) {
+    return this.#changeSetting({ autoAccountSwitch: on === false ? false : undefined });
+  }
+
+  /** Settings → Connect automatically after phone boot (Android). */
+  async setStartOnBoot(on) {
+    const ok = await this.#changeSetting({ startOnBoot: on === true ? true : undefined });
+    if (ok) this.#android?.setStartOnBoot?.(on === true);
+    return ok;
+  }
+
+  /** Settings → Operator profile: scans Fastly, Google, and Cloudflare edge IPs on this operator and saves the fastest clean IPs. */
+  async scanCleanIps() {
+    if (this.#cleanIpRunning) return this.#cleanIpReport;
+    this.#cleanIpRunning = true;
+    this.#changed();
+    try {
+      const r = await scanCleanIps();
+      this.#cleanIpReport = r;
+      if (r.succeeded > 0) {
+        closeWarm();
+        this.#servers.forget();
+        void this.#servers.look(this.#countries);
+        const parts = [
+          r.fastly && `Fastly ${r.fastly.ip} (${r.fastly.ms}ms)`,
+          r.google && `Google ${r.google.ip} (${r.google.ms}ms)`,
+          r.cloudflare && `Cloudflare ${r.cloudflare.ip} (${r.cloudflare.ms}ms)`,
+        ].filter(Boolean);
+        log(`clean-ip: found ${parts.join(", ")}`);
+        this.#say("ok", `Clean IPs updated (${parts.length})`);
+      } else {
+        log("clean-ip: no reachable edge IPs found on this network");
+        this.#say("warn", "No clean edge IPs answered on this network");
+      }
+      return r;
+    } catch (err) {
+      log(`clean-ip: failed: ${err.message}`);
+      this.#say("error", `Clean IP scan failed: ${err.message}`);
+      return null;
+    } finally {
+      this.#cleanIpRunning = false;
+      this.#changed();
+    }
+  }
+
+  /** Settings → Operator profile: copies a foxhole://settings?d=… link carrying learned Smart AI profiles & clean IPs. */
+  exportOperatorProfiles() {
+    const link = exportProfilesLink(exportNetProfiles());
+    if (!link) {
+      this.#say("warn", "No learned operator profiles to export yet");
+      return null;
+    }
+    this.#copy?.(link);
+    log("profiles: exported Smart AI operator profiles to clipboard");
+    this.#say("ok", "Smart profiles link copied");
+    return link;
+  }
+
+  /** Settings → Operator profile: imports Smart AI profiles & clean IPs from `text` (or clipboard when omitted). */
+  async importOperatorProfiles(text) {
+    const raw = typeof text === "string" && text.trim() ? text : (await this.#paste?.()) ?? "";
+    const shared = parseShared(String(raw));
+    if (!shared?.profiles?.length) {
+      this.#say("error", "No Smart profiles found in clipboard");
+      return 0;
+    }
+    const count = importNetProfiles(shared.profiles);
+    closeWarm();
+    this.#changed();
+    log(`profiles: imported ${shared.profiles.length} operator profile(s), updated ${count}`);
+    this.#say("ok", count > 0 ? `Imported ${count} operator profile(s)` : "Profiles already up to date");
+    return count;
+  }
+
+  /** Settings → VPN relay: copies a ready-to-deploy Cloudflare Worker relay script (with the auth key already filled in). */
+  copyWorkerScript(authKey) {
+    const key = String(authKey ?? "").trim() || this.#settings.relay?.authKey || newAuthKey();
+    const code = workerScript(key);
+    this.#copy?.(code);
+    log("relay: copied Cloudflare Worker script to clipboard");
+    this.#say("ok", "Cloudflare Worker code copied");
+    return { key, copied: true };
   }
 
   /** Settings → On this network: what joining `net` does from now on ("connect", "pause", or null for nothing). */
@@ -2938,6 +3055,87 @@ export class Controller extends EventEmitter {
     await this.connect(this.#viaFastest ? FASTEST_CODE : country.code);
   }
 
+  /** Starts or stops the silent dead-tunnel watchdog interval. */
+  #syncWatchdog() {
+    if (this.#settings.tunnelWatchdog === false) {
+      if (this.#watchdogTimer) {
+        clearInterval(this.#watchdogTimer);
+        this.#watchdogTimer = null;
+      }
+      return;
+    }
+    if (this.#watchdogTimer) return;
+    this.#watchdogTimer = setInterval(() => void this.#watchdogTick(), 45_000);
+    this.#watchdogTimer.unref?.();
+  }
+
+  /** Probes an idle tunnel and refreshes the warm pool + reconnects if it silently stopped answering. */
+  async #watchdogTick() {
+    if (this.#settings.tunnelWatchdog === false || this.#watchdogChecking) return;
+    const country = this.#active;
+    const conn = this.#conn;
+    if (!country || !conn || !conn.server || this.#busy || this.#lost || this.#relayOn()) return;
+    if (Date.now() - lastTunnelActivityAt() < 45_000) return;
+    this.#watchdogChecking = true;
+    try {
+      const ok = await checkVpn(conn, conn.server).then(() => true, () => false);
+      if (ok || this.#active !== country || this.#busy || this.#lost) return;
+      log(`watchdog: silent dead tunnel detected on ${country.code}; refreshing warm pool and reconnecting`);
+      refreshWarmPool(conn.server);
+      this.#say("warn", "Silent tunnel drop detected · reconnecting…");
+      await this.connect(this.#viaFastest ? FASTEST_CODE : country.code);
+    } finally {
+      this.#watchdogChecking = false;
+    }
+  }
+
+  /** True when `err` indicates the current account's monthly VPN data quota is exhausted. */
+  #quotaExceeded(err) {
+    if (!err) return false;
+    if (err instanceof GuardianError && (err.status === 429 || err.status === 402)) return true;
+    return /quota|data limit|monthly limit|bandwidth.*limit|exhausted/i.test(String(err.message ?? ""));
+  }
+
+  /** Finds the next signed-in account that hasn't hit its quota yet, or null. */
+  #nextQuotaAccount() {
+    if (this.#settings.autoAccountSwitch === false) return null;
+    const cur = this.#accounts.current;
+    const others = this.#ids().filter((id) => id !== cur && !this.#quotaTried.has(id));
+    if (!others.length) return null;
+    // Prefer an account known to have remaining data, otherwise any untried account that isn't signed out
+    const withData = others.find((id) => {
+      const o = this.#others.get(id);
+      return o?.usage && (o.usage.unlimited || o.usage.remaining > 0);
+    });
+    return withData ?? others.find((id) => this.#others.get(id)?.error !== "signed out") ?? null;
+  }
+
+  #canSwitchAccountForQuota() {
+    return !this.#quotaSwitching && this.#nextQuotaAccount() !== null;
+  }
+
+  /** Switches to another signed-in account when the active account's quota runs out, and reconnects automatically. */
+  async #switchAccountForQuota(targetCode) {
+    if (this.#quotaSwitching || this.#settings.autoAccountSwitch === false) return false;
+    const cur = this.#accounts.current;
+    this.#quotaTried.add(cur);
+    const next = this.#nextQuotaAccount();
+    if (!next) return false;
+    this.#quotaSwitching = true;
+    try {
+      log(`account failover: quota exhausted on ${cur}; switching to ${next}`);
+      this.#say("warn", "VPN quota reached · switching to another account…");
+      if (this.#active) await this.disconnect();
+      this.#saveAccounts({ ...this.#accounts, current: next });
+      this.#switchTo = next;
+      this.#afterToken = () => void this.connect(targetCode);
+      void this.#resignIn();
+      return true;
+    } finally {
+      this.#quotaSwitching = false;
+    }
+  }
+
   #note(where, tone, text) {
     if (where === "split") this.#splitNote = { tone, text };
     else if (where === "shield") this.#shieldNote = { tone, text };
@@ -3047,6 +3245,7 @@ export class Controller extends EventEmitter {
       operator: operatorSummary(),
       netCheck: { running: this.#netCheckRunning, report: this.#netCheckView() },
       dpiTest: { running: this.#dpiTestRunning, report: this.#dpiTestView() },
+      cleanIp: { running: this.#cleanIpRunning, report: this.#cleanIpReport },
     };
   }
 }

@@ -36,14 +36,17 @@ export interface Settings {
   killSwitch?: false;
   autoReconnect?: false;
   postConnectCheck?: false;
+  tunnelWatchdog?: false; // silent dead-tunnel watchdog (proxy.ts lastTunnelActivityAt); on, no key
+  autoAccountSwitch?: false; // switch to another signed-in account when the VPN quota runs out; on, no key
+  startOnBoot?: true; // Raman Fox (phone): connect automatically after the phone boots; off, no key
 }
 
 export type AntiDpiMode = "smart" | "auto" | "standard" | "strong" | "off";
-export type FragmentStrategyChoice = "auto" | "tlshello" | "tlshello-sni-split" | "tlshello-ch-split" | "tlshello-stealth" | "tcp";
+export type FragmentStrategyChoice = "auto" | "tlshello" | "tlshello-sni-split" | "tlshello-ch-split" | "tlshello-stealth" | "tlshello-padded" | "tlshello-stealth-padded" | "tcp";
 export type FailoverOrder = "direct-relay-fronting" | "direct-fronting-relay" | "relay-fronting-direct";
 
 const OPERATOR_IDS = new Set(["irancell", "mci", "rightel", "shatel", "tci", "mobinnet", "asiatech", "parsonline", "hiweb", "zitel", "respina", "afranet"]);
-const FRAG_STRATEGIES = new Set(["tlshello", "tlshello-sni-split", "tlshello-ch-split", "tlshello-stealth", "tcp"]);
+const FRAG_STRATEGIES = new Set(["tlshello", "tlshello-sni-split", "tlshello-ch-split", "tlshello-stealth", "tlshello-padded", "tlshello-stealth-padded", "tcp"]);
 
 /** A network's rule: connect on joining it; or pause there (disconnect, and connect again as before on leaving it). */
 export type NetRule = "connect" | "pause";
@@ -148,6 +151,9 @@ export function parseSettings(json: string): Settings {
     ...(o.killSwitch === false && { killSwitch: false as const }),
     ...(o.autoReconnect === false && { autoReconnect: false as const }),
     ...(o.postConnectCheck === false && { postConnectCheck: false as const }),
+    ...(o.tunnelWatchdog === false && { tunnelWatchdog: false as const }),
+    ...(o.autoAccountSwitch === false && { autoAccountSwitch: false as const }),
+    ...(o.startOnBoot === true && { startOnBoot: true as const }),
   };
 }
 

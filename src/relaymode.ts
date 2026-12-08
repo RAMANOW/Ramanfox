@@ -13,7 +13,7 @@ import { lookup } from "node:dns/promises";
 import tls from "node:tls";
 import { brotliDecompressSync, gunzipSync, inflateSync } from "node:zlib";
 import type { Connection } from "./connection.js";
-import { parseEnvelope } from "./httprelay.js";
+import { isAppsScriptRelay, parseEnvelope, workerAgent } from "./httprelay.js";
 import { siteContext } from "./mitm.js";
 import { DOH_HOST, question, answerAddrs, nxdomain } from "./dns.js";
 import { viaOf, currentSplit, type Split } from "./split.js";
@@ -22,7 +22,7 @@ import { YOUTUBE, answerEdited, editedText, readable, youtubeWanted } from "./yo
 import { log } from "./log.js";
 import { hot } from "./hot.js";
 import { SERVERLIST_URL } from "./serverlist.js";
-import { getLearnedFront, recordLearnedFront } from "./netprofile.js";
+import { cleanIpFor, getLearnedFront, recordLearnedFront } from "./netprofile.js";
 
 /** The primary TLS name every connection to Google uses: what a censor sees. */
 export const FRONT = "www.google.com";
@@ -117,7 +117,7 @@ interface Way {
 type Conn = Pick<Connection, "relay" | "server"> & { way?: Promise<Way>; agent?: https.Agent };
 
 /** Where Google's front is dialed: its address pinned in global mode, else looked up. */
-const frontAt = (conn: Conn) => conn.server?.ip ?? conn.server?.hostname ?? FRONT_AT;
+const frontAt = (conn: Conn) => conn.server?.ip ?? (conn.server?.hostname && conn.server.hostname !== FRONT_AT ? conn.server.hostname : cleanIpFor("google") ?? FRONT_AT);
 const frontPort = (conn: Conn) => conn.server?.port ?? 443;
 
 // kept open between requests, closed after 30 s idle (before Google would, so one is never reused as it closes)
@@ -187,8 +187,11 @@ async function callScript(conn: Conn, payload: object, allowRotate = true): Prom
   if (!relay) throw new Error("relay mode is off");
   const way = conn.way && (await conn.way); // a check's in global mode: around the tun
   const body = JSON.stringify({ k: relay.key, ...payload });
-  const sni = activeFront();
-  const host = way?.ip ?? frontAt(conn);
+  const custom = !isAppsScriptRelay(relay.url);
+  const parsedUrl = new URL(relay.url);
+  const sni = custom ? parsedUrl.hostname : activeFront();
+  const host = way?.ip ?? (custom ? (conn.server?.ip ?? (conn.server?.hostname && conn.server.hostname !== FRONT_AT ? conn.server.hostname : parsedUrl.hostname)) : frontAt(conn));
+  const agent = conn.agent ?? (custom && host !== "127.0.0.1" ? workerAgent : relayAgent);
   try {
     const reply = await new Promise<Reply & { q?: Reply[] }>((resolve, reject) => {
       const req = https.request(
@@ -197,11 +200,11 @@ async function callScript(conn: Conn, payload: object, allowRotate = true): Prom
           port: frontPort(conn),
           servername: sni,
           method: "POST",
-          path: new URL(relay.url).pathname,
-          agent: conn.agent ?? relayAgent,
+          path: parsedUrl.pathname + parsedUrl.search,
+          agent,
           ...way?.local,
           timeout: 90_000,
-          headers: { host: SCRIPT, "content-type": "application/json", "content-length": Buffer.byteLength(body), "accept-encoding": "gzip" },
+          headers: { host: custom ? parsedUrl.host : SCRIPT, "content-type": "application/json", "content-length": Buffer.byteLength(body), "accept-encoding": "gzip" },
         },
         (res) => {
           const chunks: Buffer[] = [];
@@ -211,7 +214,7 @@ async function callScript(conn: Conn, payload: object, allowRotate = true): Prom
             let buf = Buffer.concat(chunks);
             try {
               if (res.headers["content-encoding"] === "gzip") buf = gunzipSync(buf);
-              if (res.statusCode !== 200) throw Object.assign(new Error(`relay: Apps Script returned HTTP ${res.statusCode}`), { httpStatus: res.statusCode });
+              if (res.statusCode !== 200) throw Object.assign(new Error(`relay: ${custom ? "the Worker" : "Apps Script"} returned HTTP ${res.statusCode}`), { httpStatus: res.statusCode });
               resolve(parseEnvelope(buf.toString("utf8")) as Reply);
             } catch (err) {
               reject(err);
@@ -223,12 +226,12 @@ async function callScript(conn: Conn, payload: object, allowRotate = true): Prom
       req.on("error", reject);
       req.end(body);
     });
-    if (host !== "127.0.0.1") recordLearnedFront(sni);
+    if (!custom && host !== "127.0.0.1") recordLearnedFront(sni);
     return reply;
   } catch (err) {
     // Rotate fronting host only on transport/TLS failures (not Apps Script HTTP or JSON errors) and never on localhost mocks
     const isHttp = typeof (err as { httpStatus?: number })?.httpStatus === "number";
-    if (allowRotate && !isHttp && host !== "127.0.0.1") {
+    if (!custom && allowRotate && !isHttp && host !== "127.0.0.1") {
       rotateFront(sni);
       return callScript(conn, payload, false);
     }
@@ -847,7 +850,9 @@ export function setAroundTun(up: () => boolean, way: (ip: string) => Promise<Aro
 async function checking<T>(conn: Conn, fn: (c: Conn) => Promise<T>): Promise<T> {
   if (conn.way || conn.server?.ip || !tunUp()) return fn(conn);
   const way = (async (): Promise<Way> => {
-    const ip = await lookup(conn.server?.hostname ?? FRONT_AT, { family: 4 }).then((a) => a.address, () => null);
+    const custom = !!conn.relay && !isAppsScriptRelay(conn.relay.url);
+    const targetHost = custom ? new URL(conn.relay!.url).hostname : (conn.server?.hostname ?? FRONT_AT);
+    const ip = (custom ? cleanIpFor("cloudflare") : cleanIpFor("google")) ?? await lookup(targetHost, { family: 4 }).then((a) => a.address, () => null);
     const around = ip ? await aroundTun(ip).catch(() => null) : null;
     if (ip && !around) log("relay: checked through the tun: connections can't get around it now");
     return { ip, local: around?.local, done: around?.done };

@@ -25,11 +25,43 @@ export const newAuthKey = () => randomBytes(24).toString("base64url");
 export const KEY_CHARS = /^[\w-]$/;
 export const keyOk = (key: string) => /^[\w-]{16,}$/.test(key);
 
-/** The Deployment ID in a pasted ID or web app URL (…/macros/s/<id>/exec); null if it isn't one. */
+/**
+ * A custom relay's address (a Cloudflare Worker, or any host running worker.js) out of what the user pasted:
+ * `https://host/path`, no query, no login, a real hostname; null if it isn't one. Idempotent. Pure.
+ */
+export function normalizeCustomRelayUrl(text: string): string | null {
+  const t = text.trim();
+  if (!/^https:\/\//i.test(t) || /\/macros\/s\//.test(t)) return null;
+  try {
+    const u = new URL(t);
+    if (u.protocol !== "https:" || u.username || u.password || u.port && u.port !== "443") return null;
+    if (!/^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/i.test(u.hostname) || /^[\d.]+$/.test(u.hostname)) return null;
+    return `https://${u.hostname.toLowerCase()}${u.pathname || "/"}`;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The Deployment ID in a pasted ID or web app URL (…/macros/s/<id>/exec), or a Cloudflare Worker's https:// address
+ * (normalizeCustomRelayUrl); null if it's neither.
+ */
 export function deploymentId(text: string): string | null {
+  const custom = normalizeCustomRelayUrl(text);
+  if (custom) return custom;
   const id = text.trim().match(/\/macros\/s\/([\w-]+)/)?.[1] ?? text.trim();
   return /^[\w-]{20,}$/.test(id) ? id : null;
 }
+
+/** True when a relay's Deployment ID is a custom (Cloudflare Worker) address rather than an Apps Script deployment. Pure. */
+export const isCustomRelay = (id: string): boolean => /^https:\/\//i.test(id);
+
+let worker: string | undefined;
+/** assets/relay/worker.js: the Cloudflare Worker relay, Code.gs's protocol. */
+export const workerTemplate = () => (worker ??= readFileSync(relayAsset("worker.js"), "utf8"));
+
+/** The Worker to paste, with this key in it. */
+export const workerScript = (key: string) => workerTemplate().replace(KEY_PLACEHOLDER, key);
 
 /**
  * The steps. **…** marks what to look for on screen (bold); each UI adds its own buttons and keys. `shots` are the

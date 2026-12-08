@@ -71,9 +71,31 @@ export interface OperatorProfile {
   lastDpi?: { verdict: string; strategy: string; at: number; dnsPoisoned?: boolean; rstDetected?: boolean };
   /** On-device statistical bandit learner states keyed by network fingerprint (operator + network/ASN + hashed SSID). */
   fingerprints?: Record<string, BanditState>;
+  /** Clean (unfiltered, fastest) edge IPs found on this operator by the on-device Clean IP Scanner (cleanip.ts). */
+  cleanIps?: CleanIpRecord;
   /** Last updated timestamp (ms). */
   updatedAt: number;
 }
+
+/** CDN edges the Clean IP Scanner probes: Fastly (Firefox VPN API), Google (Domain Fronting), Cloudflare (Worker relay). */
+export type CleanIpKind = "fastly" | "google" | "cloudflare";
+
+/** The cleanest reachable edge IP per CDN on an operator, with its measured TLS handshake time. */
+export interface CleanIpRecord {
+  fastly?: { ip: string; ms: number };
+  google?: { ip: string; ms: number };
+  cloudflare?: { ip: string; ms: number };
+  /** Epoch ms of the scan. */
+  at: number;
+}
+
+/** How long a scanned clean IP stays trusted before the scanner should run again. */
+export const CLEAN_IP_TTL_MS = 3 * 24 * 3600_000;
+
+const IPV4_RE = /^(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$/;
+
+/** A dotted IPv4 address. Pure. */
+export const isIpv4 = (ip: unknown): ip is string => typeof ip === "string" && IPV4_RE.test(ip);
 
 interface ProfileStore {
   version: 1;
@@ -384,6 +406,8 @@ export interface OperatorSummary {
   successes: number;
   avgHandshakeMs: number | null;
   updatedAt: number;
+  /** Clean IPs found on this operator (null: never scanned or expired). */
+  cleanIps: CleanIpRecord | null;
 }
 
 /** Concise snapshot of the active operator and on-device learner stats (for Settings UI). */
@@ -407,6 +431,7 @@ export function operatorSummary(): OperatorSummary {
     successes: bs.successes,
     avgHandshakeMs: bs.avgHandshakeMs,
     updatedAt: p?.updatedAt ?? 0,
+    cleanIps: getCleanIps(),
   };
 }
 
@@ -552,6 +577,161 @@ export function getServerMetric(serverId: string): ServerStats | undefined {
 /** Returns the composite speed+stability score for `serverId` on the active operator (lower is better). */
 export function serverScoreOnOperator(serverId: string): number | null {
   return scoreServerStats(getServerMetric(serverId));
+}
+
+// ── Clean IP Scanner results ─────────────────────────────────────────────────────────────────────────────────────
+
+/** Stores the Clean IP Scanner's winners for the active operator (kinds not given keep their previous IP). */
+export function recordCleanIps(found: Partial<Record<CleanIpKind, { ip: string; ms: number }>>, now = Date.now()): CleanIpRecord {
+  const p = getOrCreate();
+  const next: CleanIpRecord = { ...(p.cleanIps ?? {}), at: now };
+  for (const kind of ["fastly", "google", "cloudflare"] as const) {
+    const v = found[kind];
+    if (v && isIpv4(v.ip) && Number.isFinite(v.ms) && v.ms >= 0) next[kind] = { ip: v.ip, ms: Math.round(v.ms) };
+  }
+  p.cleanIps = next;
+  p.updatedAt = now;
+  scheduleSave();
+  return next;
+}
+
+/** The active operator's scanned clean IPs, or null when never scanned or older than CLEAN_IP_TTL_MS. */
+export function getCleanIps(now = Date.now()): CleanIpRecord | null {
+  ensureLoaded();
+  const c = store.profiles[activeKey]?.cleanIps;
+  if (!c || !Number.isFinite(c.at) || now - c.at > CLEAN_IP_TTL_MS) return null;
+  return c.fastly || c.google || c.cloudflare ? c : null;
+}
+
+/** The active operator's clean IP for `kind`, if scanned and fresh. */
+export function cleanIpFor(kind: CleanIpKind, now = Date.now()): string | null {
+  return getCleanIps(now)?.[kind]?.ip ?? null;
+}
+
+// ── Export / import of Smart AI profiles (for friends on the same operator) ──────────────────────────────────────
+
+/** A profile as it's shared: no visited hostnames (hostFragments) and no per-server history, only what helps connect. */
+export type SharedProfile = Pick<OperatorProfile, "key" | "label" | "bestFragment" | "bestFront" | "preferRelay" | "lastDpi" | "fingerprints" | "cleanIps">;
+
+const FRONT_RE = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$/i;
+
+function cleanLearned(v: unknown): LearnedFragment | undefined {
+  if (!v || typeof v !== "object") return undefined;
+  const o = v as Partial<LearnedFragment>;
+  if (o.mode !== "tlshello" && o.mode !== "tcp" && o.mode !== "off") return undefined;
+  const num = (x: unknown, lo: number, hi: number, d: number) => (Number.isFinite(x) ? Math.max(lo, Math.min(hi, Math.floor(x as number))) : d);
+  const minLength = num(o.minLength, 1, 1024, 10);
+  const minIntervalMs = num(o.minIntervalMs, 0, 500, 5);
+  return {
+    mode: o.mode,
+    minLength,
+    maxLength: Math.max(minLength, num(o.maxLength, 1, 4096, 40)),
+    minIntervalMs,
+    maxIntervalMs: Math.max(minIntervalMs, num(o.maxIntervalMs, 0, 1000, 15)),
+    splitSni: o.splitSni !== false,
+    ...(typeof o.name === "string" && (BANDIT_FRAGMENTS[o.name] || o.name === "off") ? { name: o.name } : {}),
+  };
+}
+
+function cleanIpRecord(v: unknown, now: number): CleanIpRecord | undefined {
+  if (!v || typeof v !== "object") return undefined;
+  const o = v as Partial<Record<CleanIpKind, { ip?: unknown; ms?: unknown }>> & { at?: unknown };
+  const out: CleanIpRecord = { at: Number.isFinite(o.at) ? Math.min(now, o.at as number) : now };
+  for (const kind of ["fastly", "google", "cloudflare"] as const) {
+    const e = o[kind];
+    if (e && isIpv4(e.ip) && Number.isFinite(e.ms) && (e.ms as number) >= 0) out[kind] = { ip: e.ip, ms: Math.round(e.ms as number) };
+  }
+  return out.fastly || out.google || out.cloudflare ? out : undefined;
+}
+
+/**
+ * Checks profiles that came from outside (a pasted link): only well-formed operator keys, known strategies, real
+ * hostnames and IPv4s, and bandit states re-built field by field; at most MAX_PROFILES. Pure.
+ */
+export function sanitizeImportedProfiles(raw: unknown, now = Date.now()): SharedProfile[] {
+  if (!Array.isArray(raw)) return [];
+  const out: SharedProfile[] = [];
+  for (const v of raw.slice(0, MAX_PROFILES)) {
+    if (!v || typeof v !== "object") continue;
+    const o = v as Partial<SharedProfile>;
+    if (typeof o.key !== "string" || !/^(op|net|isp|wifi):[^\s]{1,64}$|^default$/.test(o.key)) continue;
+    const label = typeof o.label === "string" && o.label ? o.label.slice(0, 80) : o.key;
+    const fps: Record<string, BanditState> = {};
+    if (o.fingerprints && typeof o.fingerprints === "object") {
+      for (const [fp, b] of Object.entries(o.fingerprints).slice(0, MAX_FINGERPRINTS_PER_PROFILE)) {
+        if (fp.length > 160) continue;
+        const nb = normalizeBanditState(b, fp);
+        if (nb) fps[fp] = { ...nb, updatedAt: Math.min(now, nb.updatedAt) };
+      }
+    }
+    const p: SharedProfile = {
+      key: o.key,
+      label,
+      ...(cleanLearned(o.bestFragment) ? { bestFragment: cleanLearned(o.bestFragment) } : {}),
+      ...(typeof o.bestFront === "string" && FRONT_RE.test(o.bestFront) ? { bestFront: o.bestFront.toLowerCase() } : {}),
+      ...(o.preferRelay === true ? { preferRelay: true } : {}),
+      ...(o.lastDpi && typeof o.lastDpi === "object" && typeof o.lastDpi.verdict === "string" && typeof o.lastDpi.strategy === "string"
+        ? { lastDpi: { verdict: o.lastDpi.verdict.slice(0, 24), strategy: o.lastDpi.strategy.slice(0, 40), at: Number.isFinite(o.lastDpi.at) ? Math.min(now, o.lastDpi.at) : now } }
+        : {}),
+      ...(Object.keys(fps).length ? { fingerprints: fps } : {}),
+      ...(cleanIpRecord(o.cleanIps, now) ? { cleanIps: cleanIpRecord(o.cleanIps, now) } : {}),
+    };
+    if (p.bestFragment || p.bestFront || p.preferRelay || p.lastDpi || p.fingerprints || p.cleanIps) out.push(p);
+  }
+  return out;
+}
+
+/** Every learned operator profile, as shared (see SharedProfile): what goes into an export link. */
+export function exportNetProfiles(): SharedProfile[] {
+  ensureLoaded();
+  return Object.values(store.profiles)
+    .map((p) => ({
+      key: p.key,
+      label: p.label,
+      ...(p.bestFragment ? { bestFragment: p.bestFragment } : {}),
+      ...(p.bestFront ? { bestFront: p.bestFront } : {}),
+      ...(p.preferRelay ? { preferRelay: true } : {}),
+      ...(p.lastDpi ? { lastDpi: p.lastDpi } : {}),
+      ...(p.fingerprints && Object.keys(p.fingerprints).length ? { fingerprints: p.fingerprints } : {}),
+      ...(p.cleanIps ? { cleanIps: p.cleanIps } : {}),
+    }))
+    .filter((p) => p.bestFragment || p.bestFront || p.preferRelay || p.lastDpi || p.fingerprints || p.cleanIps);
+}
+
+/**
+ * Merges imported profiles into this device's: what this device learned itself always wins (its own fingerprints,
+ * strategy and front stay), the import only fills what's missing; newer clean IPs replace older ones. Persists, and
+ * returns how many operator profiles gained something.
+ */
+export function importNetProfiles(raw: unknown, now = Date.now()): number {
+  const list = sanitizeImportedProfiles(raw, now);
+  let changed = 0;
+  for (const imp of list) {
+    const p = getOrCreate(imp.key, imp.label);
+    let touched = false;
+    if (!p.bestFragment && imp.bestFragment) (p.bestFragment = imp.bestFragment), (touched = true);
+    if (!p.bestFront && imp.bestFront) (p.bestFront = imp.bestFront), (touched = true);
+    if (p.preferRelay === undefined && imp.preferRelay) (p.preferRelay = true), (touched = true);
+    if (!p.lastDpi && imp.lastDpi) (p.lastDpi = imp.lastDpi), (touched = true);
+    if (imp.fingerprints) {
+      p.fingerprints ??= {};
+      for (const [fp, b] of Object.entries(imp.fingerprints)) {
+        if (!p.fingerprints[fp] && Object.keys(p.fingerprints).length < MAX_FINGERPRINTS_PER_PROFILE) {
+          p.fingerprints[fp] = { ...b, updatedAt: now };
+          touched = true;
+        }
+      }
+    }
+    if (imp.cleanIps && (!p.cleanIps || imp.cleanIps.at > p.cleanIps.at)) (p.cleanIps = imp.cleanIps), (touched = true);
+    if (touched) {
+      p.updatedAt = now;
+      changed++;
+    } else if (!p.bestFragment && !p.fingerprints && !p.cleanIps && !p.bestFront && !p.lastDpi) {
+      delete store.profiles[imp.key]; // nothing came of it: don't leave an empty profile behind
+    }
+  }
+  if (changed) flushNetProfiles();
+  return changed;
 }
 
 /** Resets all in-memory state (for unit tests). */

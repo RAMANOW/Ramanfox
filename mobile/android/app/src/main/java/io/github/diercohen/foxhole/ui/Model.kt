@@ -139,6 +139,26 @@ data class Settings(
   val killSwitch: Boolean = true,
   val autoReconnect: Boolean = true,
   val postConnectCheck: Boolean = true,
+  val tunnelWatchdog: Boolean = true,
+  val autoAccountSwitch: Boolean = true,
+  val startOnBoot: Boolean = false,
+)
+
+@Immutable data class CleanIpEntry(val ip: String, val ms: Int)
+
+@Immutable
+data class CleanIps(
+  val fastly: CleanIpEntry?,
+  val google: CleanIpEntry?,
+  val cloudflare: CleanIpEntry?,
+  val at: Long,
+)
+
+@Immutable
+data class CleanIpState(
+  val running: Boolean,
+  val tested: Int = 0,
+  val succeeded: Int = 0,
 )
 
 @Immutable
@@ -154,6 +174,7 @@ data class OperatorState(
   val tries: Int = 0,
   val successes: Int = 0,
   val avgHandshakeMs: Int? = null,
+  val cleanIps: CleanIps? = null,
 )
 
 @Immutable
@@ -391,6 +412,7 @@ data class State(
   val operator: OperatorState? = null,
   val netCheck: NetCheckState? = null,
   val dpiTest: DpiTestState? = null,
+  val cleanIp: CleanIpState? = null,
 ) {
   /** The window's phase (app.js phase()): its colors and the orb's look. */
   val phase: Phase get() = when {
@@ -488,6 +510,9 @@ data class State(
           killSwitch = st.optBoolean("killSwitch", true),
           autoReconnect = st.optBoolean("autoReconnect", true),
           postConnectCheck = st.optBoolean("postConnectCheck", true),
+          tunnelWatchdog = st.optBoolean("tunnelWatchdog", true),
+          autoAccountSwitch = st.optBoolean("autoAccountSwitch", true),
+          startOnBoot = st.optBoolean("startOnBoot", false),
         ),
         lanIp = o.str("lanIp"),
         shareTg = o.obj("shareTg")?.let { ShareTg(it.optString("link"), Qr.of(it.obj("qr"))) },
@@ -535,6 +560,10 @@ data class State(
             tries = op.optInt("tries", 0),
             successes = op.optInt("successes", 0),
             avgHandshakeMs = if (op.has("avgHandshakeMs") && !op.isNull("avgHandshakeMs")) op.optInt("avgHandshakeMs") else null,
+            cleanIps = op.obj("cleanIps")?.let { ci ->
+              fun entry(k: String) = ci.obj(k)?.let { CleanIpEntry(it.optString("ip"), it.optInt("ms")) }
+              CleanIps(entry("fastly"), entry("google"), entry("cloudflare"), ci.optLong("at"))
+            },
           )
         },
         netCheck = o.obj("netCheck")?.let { nc ->
@@ -561,6 +590,10 @@ data class State(
               )
             },
           )
+        },
+        cleanIp = o.obj("cleanIp")?.let { ci ->
+          val rep = ci.obj("report")
+          CleanIpState(ci.optBoolean("running"), rep?.optInt("tested") ?: 0, rep?.optInt("succeeded") ?: 0)
         },
       )
     }

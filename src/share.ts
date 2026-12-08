@@ -11,6 +11,7 @@ import { deflateRawSync, inflateRawSync } from "node:zlib";
 import { deploymentId, keyOk } from "./relaysetup.js";
 import { DEFAULTS, parseSettings, type Settings } from "./settings.js";
 import { appOf, type Split } from "./split.js";
+import { sanitizeImportedProfiles, type SharedProfile } from "./netprofile.js";
 
 /** The port the page waits on (the TV's sign-in has 47533). */
 export const SHARE_PORT = 47534;
@@ -20,6 +21,7 @@ const PACKAGE = "com.ramanow.ramanfox"; // Raman Fox's applicationId (Foxhole's:
 export interface Shared {
   split?: Split;
   relay?: { deploymentId: string; authKey: string };
+  profiles?: SharedProfile[];
 }
 
 /** Split tunneling as it's shared: its sites, not its apps; null when it's as it comes, with nothing to share. Pure. */
@@ -39,6 +41,13 @@ export function shareData(s: Settings, relay: boolean): string | null {
 /** The link to paste into Foxhole. Pure. */
 export const shareLink = (data: string): string => `foxhole://settings?d=${data}`;
 
+/** A foxhole://settings?d=… link carrying learned Smart AI operator profiles & clean IPs; null when empty. Pure. */
+export function exportProfilesLink(profiles: SharedProfile[]): string | null {
+  const clean = sanitizeImportedProfiles(profiles);
+  if (!clean.length) return null;
+  return shareLink(deflateRawSync(JSON.stringify({ profiles: clean })).toString("base64url"));
+}
+
 /** The settings in a link (foxhole://settings?d=…, or the page's http://…/#…), or in its data alone; null if none. Pure. */
 export function parseShared(text: string): Shared | null {
   const t = text.replace(/\s+/g, ""); // a messenger may have broken it into lines
@@ -51,7 +60,11 @@ export function parseShared(text: string): Shared | null {
     const s = parseSettings(JSON.stringify({ split: o.split, relay: o.relay })); // each part checked as the settings file's
     if (s.relay && (deploymentId(s.relay.deploymentId) !== s.relay.deploymentId || !keyOk(s.relay.authKey))) return null; // as the setup takes them
     const split = o.split ? sharedSplit(s.split) : null;
-    return split || s.relay ? { ...(split && { split }), ...(s.relay && { relay: s.relay }) } : null;
+    const profiles = o.profiles ? sanitizeImportedProfiles(o.profiles) : [];
+    const hasProfiles = profiles.length > 0;
+    return split || s.relay || hasProfiles
+      ? { ...(split && { split }), ...(s.relay && { relay: s.relay }), ...(hasProfiles && { profiles }) }
+      : null;
   } catch {
     return null;
   }
@@ -76,6 +89,9 @@ export function sharedWhat(sh: Shared, mine: Settings = DEFAULTS): string[] {
     ];
     what.push(`Split tunneling: ${parts.join(", ") || "as yours is"}`);
   }
+  if (sh.profiles?.length) {
+    what.push(`Smart profiles: ${sh.profiles.length} operator${sh.profiles.length === 1 ? "" : "s"}`);
+  }
   return what;
 }
 
@@ -84,7 +100,7 @@ export function sharedWhat(sh: Shared, mine: Settings = DEFAULTS): string[] {
  * country's sites direct in place of mine (none there: mine), and its save data turned on (not mine off); and what that
  * does, said. Pure.
  */
-export function importPlan(mine: Settings, sh: Shared): { split?: Split; relay?: Shared["relay"]; what: string[] } {
+export function importPlan(mine: Settings, sh: Shared): { split?: Split; relay?: Shared["relay"]; profiles?: SharedProfile[]; what: string[] } {
   const t = sh.split, own = mine.split;
   const split: Split | undefined = t && {
     default: t.default,
@@ -94,7 +110,7 @@ export function importPlan(mine: Settings, sh: Shared): { split?: Split; relay?:
     ...(own.push && { push: true }),
     ...(own.dnsLocal && { dnsLocal: true }),
   };
-  return { ...(split && { split }), ...(sh.relay && { relay: sh.relay }), what: sharedWhat(sh, mine) };
+  return { ...(split && { split }), ...(sh.relay && { relay: sh.relay }), ...(sh.profiles?.length && { profiles: sh.profiles }), what: sharedWhat(sh, mine) };
 }
 
 export interface ShareServer {

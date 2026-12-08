@@ -18,6 +18,8 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <!-- optional auto-connect on boot when enabled in Settings (BootReceiver.kt) -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <!-- an update: its APK, downloaded by the app, to Android's installer -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <!-- Sign in a TV or phone: a phone scans the other device's QR code -->
@@ -124,6 +126,15 @@
             <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
         </intent-filter>
         <meta-data android:name="android.appwidget.provider" android:resource="@xml/data_widget" />
+      </receiver>
+      <!-- auto-connect on boot when enabled in Settings (BootReceiver.kt) -->
+      <receiver
+        android:name=".BootReceiver"
+        android:exported="true">
+        <intent-filter>
+            <action android:name="android.intent.action.BOOT_COMPLETED" />
+            <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+        </intent-filter>
       </receiver>
       <!-- the update's APK, for Android's installer to read (Phone.apkInstall) -->
       <provider

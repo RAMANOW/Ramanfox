@@ -4,7 +4,8 @@ import assert from "node:assert";
 import { gzipSync } from "node:zlib";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
-import { parseEnvelope, envelopeResponse, relayUrl, loadRelay } from "../dist/httprelay.js";
+import { parseEnvelope, envelopeResponse, relayUrl, loadRelay, isAppsScriptRelay } from "../dist/httprelay.js";
+import { deploymentId, isCustomRelay, normalizeCustomRelayUrl, workerScript } from "../dist/relaysetup.js";
 
 // A plain JSON envelope (as script.googleusercontent.com can serve it directly).
 const plain = parseEnvelope('{"s":200,"h":{"Content-Type":"application/json"},"b":"' + Buffer.from('{"token":"abc"}').toString("base64") + '"}');
@@ -69,4 +70,19 @@ process.env.FOXHOLE_RELAY_KEY = "ENVKEY";
 assert.deepEqual(loadRelay({ relay: { deploymentId: "DID", authKey: "KEY" } }), { url: relayUrl("ENVID"), key: "ENVKEY" }, "env wins");
 for (const [k, v] of Object.entries(saved)) v === undefined ? delete process.env[k] : (process.env[k] = v);
 
-console.log("ok - Apps Script relay parsing and config");
+// Cloudflare Worker custom relay support alongside Google Apps Script
+assert.equal(normalizeCustomRelayUrl("https://my-relay.example.workers.dev"), "https://my-relay.example.workers.dev/");
+assert.equal(normalizeCustomRelayUrl("https://My-Relay.Workers.Dev/api"), "https://my-relay.workers.dev/api");
+assert.equal(normalizeCustomRelayUrl("https://script.google.com/macros/s/AKfycbx1234567890123456/exec"), null, "Apps Script URL is not custom");
+assert.equal(normalizeCustomRelayUrl("http://insecure.workers.dev"), null, "plain HTTP rejected");
+assert.equal(deploymentId("https://my-relay.workers.dev/"), "https://my-relay.workers.dev/");
+assert.equal(isCustomRelay("https://my-relay.workers.dev/"), true);
+assert.equal(isCustomRelay("AKfycbx1234567890123456"), false);
+assert.equal(relayUrl("https://my-relay.workers.dev/"), "https://my-relay.workers.dev/");
+assert.equal(isAppsScriptRelay("https://my-relay.workers.dev/"), false);
+assert.equal(isAppsScriptRelay(relayUrl("AKfycbx1234567890123456")), true);
+const ws = workerScript("SECRET_KEY_12345678");
+assert.ok(ws.includes('const AUTH_KEY = "SECRET_KEY_12345678"'), "workerScript embeds auth key");
+assert.ok(!ws.includes("YOUR_AUTH_KEY"), "placeholder replaced");
+
+console.log("ok - Apps Script & Cloudflare Worker relay parsing, URL validation, and Worker code generator");

@@ -1,0 +1,165 @@
+# Raman Fox: builds arm64-v8a and universal APKs signed with the official Raman Fox release keystore
+# and publishes a full GitHub Release (with raman-fox-<ver>.apk for in-app auto-updates, plus -arm64 and -universal)
+# after verifying the APK signing certificate SHA-256 fingerprint via apksigner.
+name: Publish Official Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v2.3.0)"
+        required: true
+      title:
+        description: "Release title (e.g. Raman Fox 2.3.0)"
+        required: true
+      prerelease:
+        description: "Publish as pre-release (true/false)"
+        required: false
+        default: "false"
+      expected_cert_sha256:
+        description: "Expected APK signing cert SHA-256 (leave default for official Raman Fox key)"
+        required: false
+        default: "aa96dd9fd196ff882802409c31af217d97c4b9ef9b3af006b11a8898f627fc6c"
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+          cache: gradle
+      - run: npm ci
+      - name: Verify Core & Android Unit Tests
+        run: |
+          npm test
+          npm --prefix gui run core
+          node gui/i18n.test.mjs
+          node gui/nointl.test.mjs
+          node gui/antidpi_controls.test.mjs
+          node mobile/node/main.test.mjs
+          npm --prefix mobile run prepare-android
+          (cd mobile/android && ./gradlew testDebugUnitTest --no-daemon)
+      - name: Build Signed APKs and Publish Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ inputs.tag }}
+          TITLE: ${{ inputs.title }}
+          PRERELEASE: ${{ inputs.prerelease }}
+          EXPECTED_CERT: ${{ inputs.expected_cert_sha256 }}
+          KEYSTORE_BASE64: ${{ secrets.RAMANFOX_KEYSTORE_BASE64 }}
+          RAMANFOX_KEYSTORE_PASSWORD: ${{ secrets.RAMANFOX_KEYSTORE_PASSWORD }}
+          RAMANFOX_KEY_ALIAS: ${{ secrets.RAMANFOX_KEY_ALIAS }}
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || { echo "invalid tag: $TAG"; exit 1; }
+          ver="${TAG#v}"
+
+          if [ -z "$KEYSTORE_BASE64" ] || [ -z "$RAMANFOX_KEYSTORE_PASSWORD" ] || [ -z "$RAMANFOX_KEY_ALIAS" ]; then
+            if [ "$PRERELEASE" != "true" ]; then
+              echo "ERROR: Official release requires GitHub Actions secrets: RAMANFOX_KEYSTORE_BASE64, RAMANFOX_KEYSTORE_PASSWORD, RAMANFOX_KEY_ALIAS"
+              exit 1
+            fi
+          else
+            echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
+            export RAMANFOX_KEYSTORE="$RUNNER_TEMP/release.jks"
+          fi
+
+          (cd mobile && npm run build)
+
+          out_dir="$RUNNER_TEMP/release-apks"
+          mkdir -p "$out_dir"
+          updater_apk="$out_dir/raman-fox-${ver}.apk"
+          arm64="$out_dir/raman-fox-${ver}-arm64.apk"
+          univ="$out_dir/raman-fox-${ver}-universal.apk"
+          cp mobile/android/app/build/outputs/apk/release/app-universal-release.apk "$updater_apk"
+          cp mobile/android/app/build/outputs/apk/release/app-arm64-v8a-release.apk "$arm64"
+          cp mobile/android/app/build/outputs/apk/release/app-universal-release.apk "$univ"
+
+          # Verify APK signing certificate SHA-256 via apksigner
+          apksigner="$(find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools" -name apksigner | sort -V | tail -n 1)"
+          cert_sha256="$("$apksigner" verify --print-certs "$updater_apk" | grep -i "certificate SHA-256 digest" | head -n 1 | awk '{print $NF}' | tr 'A-F' 'a-f')"
+          echo "Verified APK signing certificate SHA-256: $cert_sha256"
+
+          if [ "$PRERELEASE" != "true" ] && [ -n "$EXPECTED_CERT" ]; then
+            expected_lc="$(echo "$EXPECTED_CERT" | tr 'A-F' 'a-f')"
+            if [ "$cert_sha256" != "$expected_lc" ]; then
+              echo "ERROR: APK certificate SHA-256 ($cert_sha256) does not match expected official key ($expected_lc)!"
+              exit 1
+            fi
+          fi
+
+          sha_updater="$(sha256sum "$updater_apk" | awk '{print $1}')"
+          sha_arm64="$(sha256sum "$arm64" | awk '{print $1}')"
+          sha_univ="$(sha256sum "$univ" | awk '{print $1}')"
+          size_arm64="$(du -h "$arm64" | awk '{print $1}')"
+          size_univ="$(du -h "$univ" | awk '{print $1}')"
+
+          cat > "$RUNNER_TEMP/notes.md" <<EOF
+          <div dir="rtl" align="right">
+
+          ## رامان فاکس ${ver} — نسخهٔ کامل ضد فیلترینگ پیشرفته + امضای رسمی
+
+          این نسخه تمام قابلیت‌های پیشرفتهٔ ضد فیلترینگ، پایداری اتصال، اسکنر آی‌پی تمیز، رلهٔ Cloudflare Worker، نگهبان تونل خاموش، تعویض خودکار حساب و اتصال خودکار هنگام روشن شدن گوشی را با حفظ کامل ظاهر و ساختار اصلی رامان فاکس اضافه می‌کند.
+
+          ### قابلیت‌های تازه در نسخهٔ ${ver}
+          1. **پدینگ TLS ClientHello (استاندارد RFC 7685)**: استراتژی‌های تازهٔ **پدینگ TLS** (\`tlshello-padded\`) و **مخفی + پدینگ** (\`tlshello-stealth-padded\`) با پدینگ رسمی OpenSSL (سازگار با transcript دست‌دادن TLS) برای عبور از DPI حساس به طول بسته، به همراه ۲ بازوی جدید در یادگیرندهٔ هوشمند (AI).
+          2. **اسکنر آی‌پی تمیز روی دستگاه (Clean IP Scanner)**: اسکن محلی و موازی آی‌پی‌های لبهٔ **Fastly**، **Google** و **Cloudflare** روی اپراتور فعلی، ذخیرهٔ سریع‌ترین آی‌پی تمیز برای هر اپراتور، و استفادهٔ خودکار از آن در اتصال، Domain Fronting و رله.
+          3. **بوت‌استرپ DoH رمزنگاری‌شده و Failover چندسرویس‌دهندهٔ DoH**: شناسایی و رد خودکار پاسخ‌های مسموم DNS (رنج \`10.10.34.x\` و آی‌پی‌های bogon)، بازیابی رمزنگاری‌شده از طریق DoH مستقیم (Cloudflare / Quad9 / Google) با تکه‌سازی ClientHello، و جابه‌جایی خودکار بین سرویس‌دهندگان DoH در تونل.
+          4. **پشتیبانی از Cloudflare Worker به‌عنوان رلهٔ جایگزین**: پذیرش مستقیم آدرس \`https://\` Worker در کنار Google Apps Script، اتصال با آی‌پی تمیز Cloudflare و تکه‌سازی TLS، به همراه دکمهٔ **کپی کد Cloudflare Worker** در تنظیمات.
+          5. **نگهبان تونل خاموش (Dead-Tunnel Watchdog)**: تشخیص خودکار قطع بی‌صدای تونل توسط اپراتور روی اتصال‌های بیکار، نوسازی استخر اتصالات آماده و اتصال مجدد خودکار.
+          6. **تعویض خودکار حساب هنگام اتمام حجم ماهانه**: جابه‌جایی خودکار به حساب واردشدهٔ بعدی در صورت اتمام حجم VPN و اتصال مجدد بدون دخالت کاربر.
+          7. **اتصال خودکار هنگام روشن شدن گوشی (Auto-Connect on Boot)**: کلید اختیاری در تنظیمات پایداری برای اتصال خودکار پس از راه‌اندازی مجدد گوشی (در صورت داشتن مجوز قبلی VPN).
+          8. **خروجی و ورود پروفایل‌های هوشمند و آی‌پی‌های تمیز**: اشتراک‌گذاری امن پروفایل‌های یادگرفته‌شده و آی‌پی‌های تمیز با دوستان روی همان اپراتور از طریق لینک \`foxhole://settings?d=…\` (بدون افشای تاریخچهٔ سایت‌ها یا سرورها).
+          9. **ترجمه و پوشش تست کامل**: ترجمهٔ کامل به **فارسی، کوردی سورانی و روسی** + تست‌های خودکار هسته، کنترلر و اندروید.
+
+          ### وضعیت امضای رسمی APK
+          - ✅ **امضاشده با کلید رسمی انتشار رامان فاکس** (قابل نصب مستقیم روی نسخه‌های رسمی قبلی و پشتیبانی از به‌روزرسانی خودکار داخل برنامه).
+          - اثر انگشت گواهی امضا (Certificate SHA-256): \`${cert_sha256}\`
+
+          ### راهنمای انتخاب فایل APK
+          - **\`raman-fox-${ver}.apk\`** (${size_univ}): فایل استاندارد به‌روزرسانی خودکار داخل برنامه (همگانی).
+          - **\`raman-fox-${ver}-arm64.apk\`** (${size_arm64}): سبک‌تر، مناسب تقریباً تمام گوشی‌های اندروید ۶۴ بیتی جدید (\`arm64-v8a\`).
+          - **\`raman-fox-${ver}-universal.apk\`** (${size_univ}): نسخهٔ همگانی برای همهٔ گوشی‌ها، تبلت‌ها و تلویزیون‌های اندروید.
+
+          ### اثر انگشت SHA-256 فایل‌ها
+
+          </div>
+
+          | File | Architecture | Size | SHA-256 |
+          | --- | --- | --- | --- |
+          | \`raman-fox-${ver}.apk\` | Universal (Auto-Updater) | ${size_univ} | \`${sha_updater}\` |
+          | \`raman-fox-${ver}-arm64.apk\` | \`arm64-v8a\` | ${size_arm64} | \`${sha_arm64}\` |
+          | \`raman-fox-${ver}-universal.apk\` | Universal (\`arm64-v8a\`, \`armeabi-v7a\`, \`x86_64\`) | ${size_univ} | \`${sha_univ}\` |
+
+          \`\`\`text
+          ${sha_updater}  raman-fox-${ver}.apk
+          ${sha_arm64}  raman-fox-${ver}-arm64.apk
+          ${sha_univ}  raman-fox-${ver}-universal.apk
+          \`\`\`
+          EOF
+          sed -i 's/^          //' "$RUNNER_TEMP/notes.md"
+
+          prerelease_flag=()
+          if [ "$PRERELEASE" = "true" ]; then
+            prerelease_flag=(--prerelease)
+          fi
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" --title "$TITLE" "${prerelease_flag[@]}" --notes-file "$RUNNER_TEMP/notes.md"
+            gh release upload "$TAG" "$updater_apk" "$arm64" "$univ" --clobber
+          else
+            gh release create "$TAG" --target "$GITHUB_SHA" --title "$TITLE" "${prerelease_flag[@]}" --notes-file "$RUNNER_TEMP/notes.md" "$updater_apk" "$arm64" "$univ"
+          fi

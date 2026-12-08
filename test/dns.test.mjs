@@ -10,7 +10,7 @@ import os from "node:os";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync } from "node:fs";
-import { startDnsForwarder, withFastlyFallback } from "../dist/dns.js";
+import { startDnsForwarder, withFastlyFallback, isPoisonedDnsIp, buildDnsQuery, questionName, DohClient } from "../dist/dns.js";
 import { useBlocker } from "../dist/blocker.js";
 
 setTimeout(() => {
@@ -140,7 +140,67 @@ const closed = await Promise.race([f.close().then(() => true), new Promise((r) =
 assert.ok(closed, "close() doesn't wait for a TCP client that stays connected");
 await hungUp;
 
+// Poisoned DNS IP detection (Iran 10.10.34.x sinkhole & bogons) + wire query builder
+assert.equal(isPoisonedDnsIp("10.10.34.34"), true, "Iran 10.10.34.x sinkhole detected");
+assert.equal(isPoisonedDnsIp("10.10.34.35"), true);
+assert.equal(isPoisonedDnsIp("127.0.0.1"), true);
+assert.equal(isPoisonedDnsIp("192.168.1.1"), true);
+assert.equal(isPoisonedDnsIp("172.16.0.1"), true);
+assert.equal(isPoisonedDnsIp("100.64.0.1"), true);
+assert.equal(isPoisonedDnsIp("::1"), true);
+assert.equal(isPoisonedDnsIp("151.101.1.91"), false, "public Fastly IP is clean");
+assert.equal(questionName(buildDnsQuery("vpn.mozilla.org")), "vpn.mozilla.org", "buildDnsQuery round-trips");
+
+// withFastlyFallback rejects poisoned 10.10.34.34 and falls back to encrypted DoH bootstrap
+let bootstrapCalled = 0;
+const poisonedLookup = withFastlyFallback(
+  (_host, _opts, cb) => cb(null, [{ address: "10.10.34.34", family: 4 }]),
+  async (host) => {
+    bootstrapCalled++;
+    assert.equal(host, "vpn.mozilla.org");
+    return ["151.101.129.91"];
+  },
+);
+const recovered = await new Promise((r, j) => poisonedLookup("vpn.mozilla.org", { all: true }, (e, a) => (e ? j(e) : r(a))));
+assert.equal(bootstrapCalled, 1, "encrypted DoH bootstrap invoked on poisoned local answer");
+assert.equal(recovered[0].address, "151.101.129.91");
+assert.ok(!recovered.some((a) => a.address === "10.10.34.34"), "poisoned IP never returned");
+
+// DohClient multi-provider failover: refuses cloudflare-dns.com, automatically fails over to dns.quad9.net
+const seenHosts = [];
+const failoverSocks = net.createServer((c) => {
+  let stage = 0;
+  c.on("data", (d) => {
+    if (stage === 0) {
+      stage = 1;
+      c.write(Buffer.from([0x05, 0x00]));
+    } else if (stage === 1) {
+      stage = 2;
+      const host = d.subarray(5, 5 + d[4]).toString("ascii");
+      seenHosts.push(host);
+      if (host === "cloudflare-dns.com") {
+        c.end(Buffer.from([0x05, 0x05, 0x00, 0x01, 0, 0, 0, 0, 0, 0])); // connection refused
+        return;
+      }
+      const up = net.connect(dohPort, "127.0.0.1", () => {
+        c.write(Buffer.from([0x05, 0x00, 0x00, 0x01, 127, 0, 0, 1, 0, 0]));
+        c.pipe(up).pipe(c);
+      });
+      up.on("error", () => c.destroy());
+    }
+  });
+});
+const foPort = await listen(failoverSocks);
+const dc = new DohClient("127.0.0.1", foPort, "cloudflare-dns.com");
+assert.equal(dc.host, "cloudflare-dns.com");
+const foAns = await dc.query(QUERY);
+assert.deepEqual(foAns, ANSWER, "query succeeds after failing over to backup DoH provider");
+assert.equal(dc.host, "dns.quad9.net", "DohClient stays pinned to working backup provider");
+assert.ok(seenHosts.includes("cloudflare-dns.com") && seenHosts.includes("dns.quad9.net"));
+dc.close();
+failoverSocks.close();
 socks.close();
 doh.close();
-console.log("ok - DoH-over-SOCKS forwarder resolves UDP and TCP queries through the tunnel, and closes with a client still connected");
+
+console.log("ok - DoH-over-SOCKS forwarder, poisoned DNS rejection, encrypted DoH bootstrap, and multi-DoH failover");
 process.exit(0);

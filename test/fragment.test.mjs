@@ -12,6 +12,8 @@ import {
   DECOY_SNIS,
   DEFAULT_FRAGMENT,
   FRAGMENT_PROFILES,
+  paddedTlsOptions,
+  SSL_OP_TLSEXT_PADDING,
   FragmentDuplex,
   antiDpiOn,
   buildFakeClientHello,
@@ -155,7 +157,7 @@ setNetProfilePath(path.join(profDir, "netprofiles.json"));
 resetNetProfiles();
 resetFragmentMemory();
 const t0 = 1_000_000;
-assert.equal(FRAGMENT_PROFILES.length, 8);
+assert.equal(FRAGMENT_PROFILES.length, 10);
 for (let i = 0; i < FRAGMENT_PROFILES.length; i++) {
   assert.deepEqual(fragmentForAttempt(host, i, t0), FRAGMENT_PROFILES[i], `attempt ${i}: ${FRAGMENT_PROFILES[i].name}`);
 }
@@ -312,4 +314,61 @@ try {
   resetFragmentMemory();
 }
 
-console.log("ok - Anti-DPI TLS ClientHello fragmentation: SNI split, stealth jitter, mode resolver, live handshakes, and clean teardown");
+// 7. RFC 7685 TLS ClientHello padding (OpenSSL-generated, transcript-safe)
+{
+  const padded = resolveFragmentConfig("auto", "tlshello-padded");
+  assert.equal(padded.pad, true, "tlshello-padded sets pad=true");
+  const stealthPad = resolveFragmentConfig("auto", "tlshello-stealth-padded");
+  assert.equal(stealthPad.pad, true, "tlshello-stealth-padded sets pad=true");
+  assert.equal(stealthPad.strategy, "sni-ultra");
+  const opts = paddedTlsOptions({ servername: "vpn.mozilla.org" }, padded);
+  assert.equal((opts.secureOptions & SSL_OP_TLSEXT_PADDING) !== 0, true, "SSL_OP_TLSEXT_PADDING applied");
+  assert.ok(opts.ecdhCurve, "classic key share set so ClientHello lands in paddable size range");
+
+  // Verify OpenSSL emits RFC 7685 padding extension (0x0015) on the wire
+  let hasPadExt = false;
+  const padSrv = net.createServer((sock) => {
+    const chunks = [];
+    sock.on("data", (d) => {
+      chunks.push(d);
+      const all = Buffer.concat(chunks);
+      // Reassemble fragmented TLS Handshake records into a single ClientHello payload
+      let off = 0;
+      const hs = [];
+      while (off + 5 <= all.length && all[off] === 0x16) {
+        const len = all.readUInt16BE(off + 3);
+        if (off + 5 + len > all.length) break;
+        hs.push(all.subarray(off + 5, off + 5 + len));
+        off += 5 + len;
+      }
+      const payload = Buffer.concat(hs);
+      if (payload.length < 44 || payload[0] !== 0x01) return;
+      const hsLen = (payload[1] << 16) | (payload[2] << 8) | payload[3];
+      if (payload.length < 4 + hsLen) return;
+      let p = 4 + 2 + 32;
+      p += 1 + payload[p];
+      p += 2 + payload.readUInt16BE(p);
+      p += 1 + payload[p];
+      const extEnd = p + 2 + payload.readUInt16BE(p);
+      p += 2;
+      while (p + 4 <= extEnd) {
+        const t = payload.readUInt16BE(p);
+        const l = payload.readUInt16BE(p + 2);
+        if (t === 0x0015) hasPadExt = true;
+        p += 4 + l;
+      }
+      sock.destroy();
+    });
+  });
+  await new Promise((r) => padSrv.listen(0, "127.0.0.1", r));
+  const raw = net.connect(padSrv.address().port, "127.0.0.1");
+  await new Promise((r) => {
+    const c = connectFragmentedTls(raw, { servername: "www.google.com", rejectUnauthorized: false }, padded);
+    c.on("error", () => r());
+    c.on("close", () => r());
+  });
+  padSrv.close();
+  assert.equal(hasPadExt, true, "padded ClientHello carries RFC 7685 extension 0x0015");
+}
+
+console.log("ok - Anti-DPI TLS ClientHello fragmentation: SNI split, RFC 7685 padding, stealth jitter, mode resolver, live handshakes, and clean teardown");

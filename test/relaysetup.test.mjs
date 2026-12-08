@@ -27,7 +27,8 @@ assert.deepEqual(highlightJs('a / b; x = "//not a comment"'), [["", "a / b; x = 
 const id = "AKfycbx" + "a".repeat(60);
 assert.equal(deploymentId(` ${id}\n`), id);
 assert.equal(deploymentId(`https://script.google.com/macros/s/${id}/exec`), id);
-assert.equal(deploymentId("https://example.com"), null);
+assert.equal(deploymentId("https://my-relay.workers.dev"), "https://my-relay.workers.dev/");
+assert.equal(deploymentId("http://example.com"), null);
 assert.equal(deploymentId(""), null);
 
 // Wrapping keeps **bold** across a line break and indents the following lines

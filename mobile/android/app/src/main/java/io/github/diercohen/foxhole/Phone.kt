@@ -45,6 +45,15 @@ object Phone {
           ctx.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Raman Fox", args.getString("text")))
           Core.answer(id, null)
         }
+        "paste" -> main.post {
+          val cm = ctx.getSystemService(ClipboardManager::class.java)
+          val text = cm?.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(ctx)?.toString() ?: ""
+          Core.answer(id, text)
+        }
+        "setStartOnBoot" -> {
+          ctx.getSharedPreferences("foxhole", Context.MODE_PRIVATE).edit().putBoolean("startOnBoot", args.optBoolean("on", false)).apply()
+          Core.answer(id, null)
+        }
         "network" -> Core.answer(id, network(ctx))
         "carrier" -> Core.answer(id, carrier(ctx))
         "wifiAccess" -> main.post { wifiAccess(ctx, id) }

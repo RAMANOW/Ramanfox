@@ -293,6 +293,8 @@ function connectThrough(up: tls.TLSSocket, passToken: string, target: Target): P
       }
       settled = true;
       clearTimeout(timer);
+      lastTunnelOkAt = Date.now();
+      up.on("data", () => { lastTunnelOkAt = Date.now(); });
       // Hand over any bytes that arrived after the header.
       const leftover = header.subarray(end + 4);
       resolve(up);
@@ -319,6 +321,10 @@ const WARM_GRACE_MS = 2000;
 const warm = new Set<tls.TLSSocket>();
 let warmFor = ""; // the server they're to: one at a time, the one in use
 let warming = 0;
+let lastTunnelOkAt = 0; // epoch ms of last confirmed tunnel activity (for the silent dead-tunnel watchdog)
+
+/** Epoch ms of the last confirmed upstream tunnel response or data packet (0 before first tunnel). */
+export const lastTunnelActivityAt = (): number => lastTunnelOkAt;
 const serverKey = (s: Upstream) => `${s.hostname} ${s.ip ?? ""} ${s.port}`;
 
 /** Makes ready connections to `server` up to WARM, closing those to another. */
@@ -349,6 +355,12 @@ export function closeWarm(next = ""): void {
   for (const up of warm) up.destroy();
   warm.clear();
   warmFor = next;
+}
+
+/** Drops stale warm sockets and immediately pre-warms fresh ones to `server`. */
+export function refreshWarmPool(server: Upstream): void {
+  closeWarm();
+  topUp(server);
 }
 
 /** A ready connection to `server`, if one's waiting; either way, another one is made. */
