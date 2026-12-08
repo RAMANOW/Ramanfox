@@ -150,6 +150,10 @@ data class OperatorState(
   val learnedStrategy: String?,
   val learnedFront: String?,
   val preferRelay: Boolean,
+  val successRate: Int? = null,
+  val tries: Int = 0,
+  val successes: Int = 0,
+  val avgHandshakeMs: Int? = null,
 )
 
 @Immutable
@@ -527,6 +531,10 @@ data class State(
           OperatorState(
             op.optString("key", "default"), op.optString("label", "Default"), op.optBoolean("manual"),
             op.str("manualId"), op.str("learnedStrategy"), op.str("learnedFront"), op.optBoolean("preferRelay"),
+            successRate = if (op.has("successRate") && !op.isNull("successRate")) op.optInt("successRate") else null,
+            tries = op.optInt("tries", 0),
+            successes = op.optInt("successes", 0),
+            avgHandshakeMs = if (op.has("avgHandshakeMs") && !op.isNull("avgHandshakeMs")) op.optInt("avgHandshakeMs") else null,
           )
         },
         netCheck = o.obj("netCheck")?.let { nc ->

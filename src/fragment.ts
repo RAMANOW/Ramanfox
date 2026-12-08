@@ -18,7 +18,20 @@ import { randomBytes, randomInt } from "node:crypto";
 import net from "node:net";
 import { Duplex } from "node:stream";
 import tls from "node:tls";
-import { activeNetworkKey, getLearnedFragment, recordLearnedFragment } from "./netprofile.js";
+import {
+  BANDIT_FRAGMENTS,
+  makeArmId,
+  type ArmStats,
+  type BanditAlgorithm,
+  type BanditRouteOrder,
+} from "./bandit.js";
+import {
+  activeNetworkKey,
+  getLearnedFragment,
+  pickSmartArm,
+  recordLearnedFragment,
+  recordSmartArmOutcome,
+} from "./netprofile.js";
 
 export type FragmentMode = "tlshello" | "tcp" | "off";
 export type FragmentStrategy = "standard" | "sni-ultra" | "ch-head";
@@ -49,6 +62,8 @@ export interface FragmentConfig {
   name?: string;
   /** When true, attempt 0 uses this config before consulting learned operator history (user-selected mode/strategy). */
   pinned?: boolean;
+  /** When true, uses the on-device statistical Multi-Armed Bandit learner ("Smart Learning (AI)" mode). */
+  smart?: boolean;
 }
 
 /** Upper bound on fragments per ClientHello so large post-quantum handshakes stay snappy. */
@@ -86,9 +101,20 @@ export function normalizeFragment(cfg: Partial<FragmentConfig> | undefined): Fra
   const strategy: FragmentStrategy = cfg?.strategy === "sni-ultra" || cfg?.strategy === "ch-head" ? cfg.strategy : "standard";
   const name = typeof cfg?.name === "string" && cfg.name ? cfg.name : !enabled || mode === "off" ? "off" : strategy !== "standard" ? `${mode}-${strategy}` : mode;
   const pinned = cfg?.pinned === true;
-  return pinned
-    ? { enabled, mode, minLength, maxLength, minIntervalMs, maxIntervalMs, splitSni, strategy, name, pinned }
-    : { enabled, mode, minLength, maxLength, minIntervalMs, maxIntervalMs, splitSni, strategy, name };
+  const smart = cfg?.smart === true;
+  return {
+    enabled,
+    mode,
+    minLength,
+    maxLength,
+    minIntervalMs,
+    maxIntervalMs,
+    splitSni,
+    strategy,
+    name,
+    ...(pinned ? { pinned: true } : {}),
+    ...(smart ? { smart: true } : {}),
+  };
 }
 
 let source: () => FragmentConfig = envDefault;
@@ -137,21 +163,86 @@ export const FRAGMENT_PROFILES: readonly Readonly<FragmentConfig>[] = Object.fre
 ]);
 
 /**
- * Resolves user-selected Anti-DPI mode ("auto" | "standard" | "strong" | "off") and optional
+ * Resolves user-selected Anti-DPI mode ("smart" | "auto" | "standard" | "strong" | "off") and optional
  * fragmentation strategy ("auto" | named profile) into a live FragmentConfig. Pure.
  */
 export function resolveFragmentConfig(mode?: string | null, strategy?: string | null): FragmentConfig {
   if (mode === "off") return { ...DEFAULT_FRAGMENT, enabled: false, mode: "off", name: "off", pinned: true };
   if (strategy && strategy !== "auto") {
     const picked = FRAGMENT_PROFILES.find((p) => p.name === strategy);
-    if (picked) return { ...picked, pinned: true };
+    if (picked) return mode === "smart" ? { ...picked, pinned: true, smart: true } : { ...picked, pinned: true };
   }
+  if (mode === "smart") return { ...DEFAULT_FRAGMENT, smart: true };
   if (mode === "strong") {
     const stealth = FRAGMENT_PROFILES.find((p) => p.name === "tlshello-stealth")!;
     return { ...stealth, pinned: true };
   }
   if (mode === "standard") return { ...DEFAULT_FRAGMENT, pinned: true };
   return { ...DEFAULT_FRAGMENT };
+}
+
+/** Converts a bandit arm's fragment variant name into an executable FragmentConfig. Pure. */
+export function armToFragmentConfig(arm: Pick<ArmStats, "fragmentName">): FragmentConfig {
+  const spec = BANDIT_FRAGMENTS[arm.fragmentName];
+  if (spec) {
+    return {
+      enabled: true,
+      mode: spec.mode,
+      minLength: spec.minLength,
+      maxLength: spec.maxLength,
+      minIntervalMs: spec.minIntervalMs,
+      maxIntervalMs: spec.maxIntervalMs,
+      splitSni: spec.splitSni,
+      strategy: spec.strategy,
+      name: spec.name,
+    };
+  }
+  return { ...DEFAULT_FRAGMENT };
+}
+
+export interface SmartDecision {
+  arm: ArmStats;
+  bestArm: ArmStats;
+  explored: boolean;
+  fragCfg: FragmentConfig;
+  bestFragCfg: FragmentConfig;
+}
+
+let activeSmart: SmartDecision | null = null;
+
+/**
+ * Starts a fresh Smart Learning connection decision using Thompson Sampling / UCB1.
+ * Exploration is allowed ONLY when `fresh !== false` and at most once (attempt 0);
+ * attempt 1 immediately falls back to `bestArm`, followed by the existing FRAGMENT_PROFILES safety net.
+ */
+export function beginSmartConnect(opts: {
+  fresh?: boolean;
+  algorithm?: BanditAlgorithm;
+  rng?: () => number;
+  filterByRoute?: BanditRouteOrder | null;
+} = {}): SmartDecision {
+  const { arm, bestArm, explored } = pickSmartArm({
+    explore: opts.fresh !== false,
+    algorithm: opts.algorithm,
+    rng: opts.rng,
+    filterByRoute: opts.filterByRoute,
+  });
+  activeSmart = {
+    arm,
+    bestArm,
+    explored,
+    fragCfg: armToFragmentConfig(arm),
+    bestFragCfg: armToFragmentConfig(bestArm),
+  };
+  return activeSmart;
+}
+
+/** Current Smart Learning arm decision for the ongoing/active connection, if any. */
+export const currentSmartDecision = (): SmartDecision | null => activeSmart;
+
+/** Clears the active Smart Learning decision (e.g. on mode switch or disconnect). */
+export function clearSmartDecision(): void {
+  activeSmart = null;
 }
 
 /** Benign decoy SNIs used for Fake-SNI DPI probes and comparisons. */
@@ -214,13 +305,47 @@ const profileKey = (c: FragmentConfig) => `${c.enabled}:${c.mode}:${c.minLength}
 /**
  * Picks the Anti-DPI strategy for `attempt` (0, 1, 2, …) to `host` on the active operator:
  * - If Anti-DPI is disabled globally, always returns the disabled config.
+ * - In Smart Learning mode (`base.smart && !base.pinned`):
+ *   attempt 0 uses the bandit-selected arm (exploring ONLY on fresh connections),
+ *   attempt 1 immediately falls back to the best known arm if attempt 0 explored,
+ *   and subsequent attempts escalate through the FRAGMENT_PROFILES safety-net ladder.
  * - If the user pinned a mode or strategy, starts with `base` on attempt 0 and escalates on retries.
  * - Otherwise starts with the last winning strategy for `(operator, host)` from in-memory cache or
  *   persisted operator profile, then escalates through the remaining FRAGMENT_PROFILES on retries.
  */
-export function fragmentForAttempt(host: string, attempt: number, now = Date.now()): FragmentConfig {
+export function fragmentForAttempt(
+  host: string,
+  attempt: number,
+  now = Date.now(),
+  opts?: { fresh?: boolean; rng?: () => number },
+): FragmentConfig {
   const base = currentFragment();
   if (!fragmentOn(base)) return base;
+
+  if (base.smart && !base.pinned) {
+    // Only allow exploration when explicitly starting a fresh connect (beginSmartConnect or opts.fresh=true)
+    const decision = activeSmart && opts?.fresh !== true
+      ? activeSmart
+      : beginSmartConnect({ fresh: opts?.fresh === true, rng: opts?.rng });
+    const order: FragmentConfig[] = [decision.fragCfg];
+    const seen = new Set<string>([profileKey(decision.fragCfg)]);
+    if (decision.explored) {
+      const bk = profileKey(decision.bestFragCfg);
+      if (!seen.has(bk)) {
+        seen.add(bk);
+        order.push(decision.bestFragCfg);
+      }
+    }
+    for (const p of FRAGMENT_PROFILES) {
+      const pk = profileKey(p);
+      if (!seen.has(pk)) {
+        seen.add(pk);
+        order.push(p);
+      }
+    }
+    const idx = Math.max(0, Math.floor(attempt)) % order.length;
+    return order[idx];
+  }
 
   let preferred: FragmentConfig = base;
   if (!base.pinned) {
@@ -259,8 +384,18 @@ export function fragmentForAttempt(host: string, attempt: number, now = Date.now
   return order[idx];
 }
 
-/** Records that `cfg` completed a TLS handshake to `host` on the active operator, persisting it for future sessions. */
-export function noteFragmentSuccess(host: string, cfg: FragmentConfig, now = Date.now()): void {
+function armIdForConfig(cfg: FragmentConfig): string | null {
+  const name = cfg.name ?? (cfg.enabled ? cfg.mode : "off");
+  if (!BANDIT_FRAGMENTS[name]) return null;
+  if (activeSmart && activeSmart.arm.fragmentName === name) return activeSmart.arm.id;
+  if (activeSmart && activeSmart.bestArm.fragmentName === name) return activeSmart.bestArm.id;
+  const front = activeSmart?.arm.frontHost ?? "www.google.com";
+  const route = activeSmart?.arm.routeOrder ?? "direct-relay-fronting";
+  return makeArmId(name, front, route);
+}
+
+/** Records that `cfg` completed a TLS handshake to `host` on the active operator, updating both legacy memory and the bandit learner. */
+export function noteFragmentSuccess(host: string, cfg: FragmentConfig, now = Date.now(), handshakeMs?: number): void {
   if (!host) return;
   const norm = normalizeFragment(cfg);
   const key = `${activeNetworkKey()}:${host.toLowerCase()}`;
@@ -283,11 +418,36 @@ export function noteFragmentSuccess(host: string, cfg: FragmentConfig, now = Dat
     },
     now,
   );
+  if (currentFragment().smart || activeSmart) {
+    const armId = armIdForConfig(norm);
+    if (armId) recordSmartArmOutcome(armId, { ok: true, handshakeMs }, now);
+  }
+}
+
+/** Records a failed TLS handshake attempt for `cfg`, detecting fast TCP RST injection for bandit priors. */
+export function noteFragmentFailure(
+  host: string,
+  cfg: FragmentConfig,
+  opts: { error?: Error | string; handshakeMs?: number } = {},
+  now = Date.now(),
+): void {
+  if (!host) return;
+  if (!currentFragment().smart && !activeSmart) return;
+  const norm = normalizeFragment(cfg);
+  const armId = armIdForConfig(norm);
+  if (!armId) return;
+  const msg = opts.error instanceof Error ? opts.error.message : String(opts.error ?? "");
+  const code = (opts.error as { code?: string } | undefined)?.code ?? "";
+  const rstDetected =
+    (/ECONNRESET|ERR_SSL|socket hang up|reset|alert/i.test(`${code} ${msg}`)) &&
+    (opts.handshakeMs === undefined || opts.handshakeMs < 1500);
+  recordSmartArmOutcome(armId, { ok: false, handshakeMs: opts.handshakeMs, rstDetected }, now);
 }
 
 /** Clears cached per-host Anti-DPI strategy memory (mainly for tests or network resets). */
 export function resetFragmentMemory(): void {
   winningProfile.clear();
+  activeSmart = null;
 }
 
 /** Inclusive integer in [min, max]. */

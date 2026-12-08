@@ -14,7 +14,7 @@ import {
 } from "./fragment.js";
 import { leakTest, viaProxy, type Fetch, type LeakProxy, type LeakResult } from "./leaktest.js";
 import { log } from "./log.js";
-import { activeOperatorLabel, currentOperatorProfile, recordDpiVerdict } from "./netprofile.js";
+import { activeOperatorLabel, currentOperatorProfile, operatorSummary, recordDpiVerdict } from "./netprofile.js";
 import { activeFront } from "./relaymode.js";
 
 /** Iran's national filtering gateway poisons DNS queries for blocked domains to 10.10.34.34-36 (10.10.34.0/24). Pure. */
@@ -214,9 +214,10 @@ export async function probeDpi(
   const [ech, dnsInfo] = await Promise.all([echPromise, dnsPromise]);
   const verdict: DpiProbeReport["verdict"] = directOk ? "clean" : bestFrag ? "sni-dpi" : "blocked";
   const recommended = bestFrag ? (bestFrag.cfg.name ?? bestFrag.cfg.mode) : directOk ? "off" : "relay-fronting";
+  const rstDetected = results.some((r) => !r.ok && /ECONNRESET|reset|hang up|ERR_SSL/i.test(r.error ?? ""));
 
-  if (bestFrag) noteFragmentSuccess(target.host, bestFrag.cfg);
-  recordDpiVerdict(verdict, recommended);
+  if (bestFrag) noteFragmentSuccess(target.host, bestFrag.cfg, Date.now(), bestFrag.ms);
+  recordDpiVerdict(verdict, recommended, Date.now(), { dnsPoisoned: dnsInfo.poisoned, rstDetected });
 
   const report: DpiProbeReport = {
     host: target.host,
@@ -348,6 +349,7 @@ export function formatDiagnosticReport(ctx: {
   lines: readonly string[];
 }): string {
   const op = currentOperatorProfile();
+  const sum = operatorSummary();
   const header: string[] = [
     `=== Raman Fox Diagnostics ===`,
     `Version: ${ctx.version} (${ctx.platform})`,
@@ -355,6 +357,11 @@ export function formatDiagnosticReport(ctx: {
     `Route: ${ctx.activeRoute ?? "disconnected"}${ctx.relayOn ? ` (Relay + Fronting: ${activeFront()})` : ""}`,
     `Learned Anti-DPI: ${op.bestFragment ? `${op.bestFragment.name ?? op.bestFragment.mode} (${op.bestFragment.minLength}-${op.bestFragment.maxLength}B, ${op.bestFragment.minIntervalMs}-${op.bestFragment.maxIntervalMs}ms)` : "default (tlshello)"}`,
   ];
+  if (sum.tries > 0) {
+    header.push(
+      `Smart Learner (on-device): best=${sum.learnedStrategy ?? "auto"}, success=${sum.successRate ?? 0}% (${sum.tries} tries${sum.avgHandshakeMs ? `, avg ${sum.avgHandshakeMs} ms` : ""})`,
+    );
+  }
   if (lastDpiProbe) {
     header.push(
       `Live DPI Test: ${lastDpiProbe.verdict} on ${lastDpiProbe.host} -> recommended ${lastDpiProbe.recommended} (ECH: ${lastDpiProbe.echAvailable ? lastDpiProbe.echPublicName : "none"}, DNS poison: ${lastDpiProbe.dnsPoisoned ? "detected (10.10.34.x)" : "none"})`,

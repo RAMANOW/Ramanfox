@@ -38,7 +38,7 @@ class SettingsModelTest {
         "settings": {
           "share": false,
           "port": 1080,
-          "antiDpiMode": "strong",
+          "antiDpiMode": "smart",
           "fragmentStrategy": "tlshello-stealth",
           "operatorOverride": "irancell",
           "autoFailover": false,
@@ -54,7 +54,11 @@ class SettingsModelTest {
           "manualId": "irancell",
           "learnedStrategy": "tlshello-stealth",
           "learnedFront": "www.gstatic.com",
-          "preferRelay": false
+          "preferRelay": false,
+          "successRate": 92,
+          "tries": 13,
+          "successes": 12,
+          "avgHandshakeMs": 175
         },
         "netCheck": {
           "running": false,
@@ -94,7 +98,7 @@ class SettingsModelTest {
     val s = State.parse(JSONObject(json))
     assertEquals(94, s.country("DE")?.score)
     assertNull(s.country("FR")?.score)
-    assertEquals("strong", s.settings.antiDpiMode)
+    assertEquals("smart", s.settings.antiDpiMode)
     assertEquals("tlshello-stealth", s.settings.fragmentStrategy)
     assertEquals("irancell", s.settings.operatorOverride)
     assertFalse(s.settings.autoFailover)
@@ -109,6 +113,10 @@ class SettingsModelTest {
     assertTrue(op.manual)
     assertEquals("tlshello-stealth", op.learnedStrategy)
     assertEquals("www.gstatic.com", op.learnedFront)
+    assertEquals(92, op.successRate)
+    assertEquals(13, op.tries)
+    assertEquals(12, op.successes)
+    assertEquals(175, op.avgHandshakeMs)
 
     val nc = s.netCheck?.report
     assertNotNull(nc)

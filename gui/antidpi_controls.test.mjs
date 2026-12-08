@@ -32,8 +32,11 @@ try {
   assert.deepEqual(s0.netCheck, { running: false, report: null });
   assert.deepEqual(s0.dpiTest, { running: false, report: null });
 
-  // Anti-DPI mode & fragmentation strategy
+  // Anti-DPI mode & fragmentation strategy (including Smart Learning AI)
   useFragment(() => resolveFragmentConfig(c.state().settings.antiDpiMode, c.state().settings.fragmentStrategy));
+  assert.equal(await c.setAntiDpiMode("smart"), true);
+  assert.equal(c.state().settings.antiDpiMode, "smart");
+  assert.equal(currentFragment().smart, true);
   assert.equal(await c.setAntiDpiMode("strong"), true);
   assert.equal(c.state().settings.antiDpiMode, "strong");
   assert.equal(currentFragment().name, "tlshello-stealth");
@@ -49,7 +52,7 @@ try {
   assert.equal(c.state().settings.antiDpiMode, undefined);
   assert.equal(c.state().settings.fragmentStrategy, undefined);
 
-  // Operator profile manual override + reset
+  // Operator profile manual override + reset (clears bandit stats too)
   assert.equal(await c.setOperator("irancell"), true);
   assert.equal(c.state().settings.operatorOverride, "irancell");
   assert.equal(c.state().operator.manual, true);
@@ -58,6 +61,8 @@ try {
   assert.equal(c.state().operator.learnedStrategy, "tlshello-sni-split");
   assert.equal(c.resetOperatorProfile(), true);
   assert.equal(c.state().operator.learnedStrategy, null);
+  assert.equal(c.state().operator.tries, 0);
+  assert.equal(c.state().operator.successRate, null);
   assert.equal(await c.setOperator("auto"), true);
   assert.equal(c.state().operator.manual, false);
 
@@ -80,6 +85,7 @@ try {
   // Kurdish Sorani (ckb.js) covers every new Settings control key
   const ckb = globalThis.CKB;
   for (const key of [
+    "Smart Learning (AI)", "Stealth Fast", "Success rate: {}% · {} tries{}",
     "Anti-DPI & Fragmentation", "Operator profile", "Auto-failover", "Route order",
     "Kill Switch", "Auto-reconnect", "Post-connect network check", "DPI test & diagnostics",
     "Run live DPI test", "Copy diagnostic report", "Stealth", "Reset profile",
@@ -87,7 +93,7 @@ try {
     assert.ok(typeof ckb[key] === "string" && ckb[key].length > 0, `ckb.js translates "${key}"`);
   }
 
-  console.log("ok - Controller Anti-DPI, operator, failover, stability, diagnostics & Kurdish Sorani coverage");
+  console.log("ok - Controller Anti-DPI, Smart Learning (AI), operator, failover, stability, diagnostics & Kurdish Sorani coverage");
 } finally {
   resetNetProfiles();
   setNetProfilePath(null);

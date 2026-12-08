@@ -242,10 +242,19 @@ private fun InfoBox(toneColor: Color, content: @Composable ColumnScope.() -> Uni
   )
 }
 
-private val ANTI_DPI_MODES = listOf("auto", "standard", "strong", "off")
+private val ANTI_DPI_MODES = listOf("smart", "auto", "standard", "strong", "off")
 private val FRAG_STRATEGIES = listOf("auto", "tlshello", "tlshello-sni-split", "tlshello-ch-split", "tlshello-stealth", "tcp")
 private val OPERATOR_CHOICES = listOf("auto", "irancell", "mci", "rightel", "shatel", "tci", "mobinnet")
 private val FAILOVER_ORDERS = listOf("direct-relay-fronting", "direct-fronting-relay", "relay-fronting-direct")
+
+private fun modeLabel(id: String, w: Words): String = when (id) {
+  "smart" -> w.t("Smart Learning (AI)")
+  "auto" -> w.t("Auto")
+  "standard" -> w.t("Standard")
+  "strong" -> w.t("Strong")
+  "off" -> w.t("Off")
+  else -> id
+}
 
 private fun strategyLabel(id: String?, w: Words): String = when (id) {
   "auto", null -> w.t("Auto")
@@ -254,6 +263,7 @@ private fun strategyLabel(id: String?, w: Words): String = when (id) {
   "tlshello-sni-split" -> w.t("SNI Split")
   "tlshello-ch-split" -> w.t("Header Split")
   "tlshello-stealth" -> w.t("Stealth")
+  "tlshello-stealth-fast" -> w.t("Stealth Fast")
   "tcp", "tcp-micro" -> w.t("TCP Split")
   "relay-fronting" -> w.t("Relay + Fronting")
   "off" -> w.t("Off")
@@ -271,7 +281,7 @@ private fun operatorChoiceLabel(id: String, w: Words): String = when (id) {
   else -> id
 }
 
-/** Anti-DPI mode (Auto / Standard / Strong / Off) and fragmentation strategy picker. */
+/** Anti-DPI mode (Smart Learning (AI) / Auto / Standard / Strong / Off) and fragmentation strategy picker. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ColumnScope.AntiDpiSection(s: State) {
@@ -280,18 +290,18 @@ private fun ColumnScope.AntiDpiSection(s: State) {
   val strategy = s.settings.fragmentStrategy
   IconLabel(R.drawable.ic_shield, w.t("Anti-DPI & Fragmentation"))
   val hint = when (mode) {
+    "smart" -> w.t("Smart Learning (AI): learns the best fragmentation, fronting, and route on this device with no cloud calls.")
     "off" -> w.t("Off: TLS handshakes are sent without fragmentation.")
     "standard" -> w.t("Standard: splits TLS ClientHello and SNI for fast, reliable bypass.")
     "strong" -> w.t("Strong: micro-splits SNI with wide randomized timing jitter against stateful DPI.")
     else -> w.t("Auto: learns and escalates the best fragmentation strategy for each network.")
   }
   Hint(hint)
-  Seg(
-    listOf(null to w.t("Auto"), null to w.t("Standard"), null to w.t("Strong"), null to w.t("Off")),
-    ANTI_DPI_MODES.indexOf(mode).coerceAtLeast(0),
-    { Client.fire("setAntiDpiMode", ANTI_DPI_MODES[it]) },
-    padX = 12.dp, padY = 7.dp, size = 12f, fill = true,
-  )
+  FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    for (id in ANTI_DPI_MODES) {
+      ChoiceChip(modeLabel(id, w), picked = mode == id) { Client.fire("setAntiDpiMode", id) }
+    }
+  }
   if (mode != "off") {
     Key(w.t("Fragmentation strategy"), Modifier.padding(top = 4.dp))
     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -302,7 +312,7 @@ private fun ColumnScope.AntiDpiSection(s: State) {
   }
 }
 
-/** Per-operator Anti-DPI profile: shows active operator, learned method & fronting host, manual selection and reset. */
+/** Per-operator Anti-DPI profile: shows active operator, best strategy, success rate & tries, manual selection and reset. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ColumnScope.OperatorSection(s: State) {
@@ -314,6 +324,10 @@ private fun ColumnScope.OperatorSection(s: State) {
   val learned = op?.learnedStrategy?.let { strategyLabel(it, w) } ?: w.t("Learning automatically")
   val front = op?.learnedFront?.let { " · Fronting: $it" } ?: ""
   Hint(w.t("Current network: {} · Learned method: {}{}", esc(opName), esc(learned), esc(front)))
+  if (op != null && op.tries > 0 && op.successRate != null) {
+    val msText = op.avgHandshakeMs?.let { " · " + w.t("{} ms", it) } ?: ""
+    Hint(w.t("Success rate: {}% · {} tries{}", op.successRate, op.tries, esc(msText)))
+  }
   FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
     for (id in OPERATOR_CHOICES) {
       ChoiceChip(operatorChoiceLabel(id, w), picked = picked == id) { Client.fire("setOperator", id) }

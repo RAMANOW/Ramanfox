@@ -91,6 +91,7 @@ assert.equal(withHidden(["a.com"], "a.com", false), undefined, "the last one sho
 
 // Raman Fox Anti-DPI, Operator Profile, Failover & Stability settings
 assert.equal(parseSettings("{}").antiDpiMode, undefined, "antiDpiMode defaults to auto (omitted)");
+assert.equal(parseSettings(JSON.stringify({ antiDpiMode: "smart" })).antiDpiMode, "smart");
 assert.equal(parseSettings(JSON.stringify({ antiDpiMode: "strong" })).antiDpiMode, "strong");
 assert.equal(parseSettings(JSON.stringify({ antiDpiMode: "off" })).antiDpiMode, "off");
 assert.equal(parseSettings(JSON.stringify({ antiDpiMode: "invalid" })).antiDpiMode, undefined);

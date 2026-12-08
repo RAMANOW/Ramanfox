@@ -3,6 +3,10 @@
 // speakers in Iran read. A value goes where the Kurdish has {} (in their order) or {0}, {1}… (by number).
 globalThis.CKB = {
   // Raman Fox Anti-DPI, Operator Profile, Failover, Stability & Diagnostics controls
+  "Smart Learning (AI)": "فێربوونی زیرەک (AI)",
+  "Stealth Fast": "شاراوەی خێرا",
+  "Smart Learning (AI): learns the best fragmentation, fronting, and route on this device with no cloud calls.": "فێربوونی زیرەک (AI): باشترین پارچەکردن، فرۆنتینگ و ڕێگا بە شێوەی ئاماری لەسەر هەمان مۆبایل و بێ هیچ پەیوەندییەکی هەوری فێر دەبێت.",
+  "Success rate: {}% · {} tries{}": "ڕێژەی سەرکەوتن: {}% · {} هەوڵ{}",
   "Auto": "خۆکار",
   "Standard": "ستاندارد",
   "Strong": "بەهێز",

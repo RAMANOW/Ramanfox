@@ -9,6 +9,21 @@
 
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import {
+  BANDIT_FRAGMENTS,
+  applyDpiPriors,
+  banditSummary,
+  createBanditState,
+  networkFingerprint,
+  normalizeBanditState,
+  selectArm,
+  updateArm,
+  type ArmStats,
+  type BanditAlgorithm,
+  type BanditRouteOrder,
+  type BanditState,
+  type DpiFilterKind,
+} from "./bandit.js";
 import { userHome } from "./profile.js";
 
 export interface LearnedFragment {
@@ -53,7 +68,9 @@ export interface OperatorProfile {
   /** Per-server real speed and stability measurements on this operator. */
   servers?: Record<string, ServerStats>;
   /** Summary of the last live DPI probe on this operator. */
-  lastDpi?: { verdict: string; strategy: string; at: number };
+  lastDpi?: { verdict: string; strategy: string; at: number; dnsPoisoned?: boolean; rstDetected?: boolean };
+  /** On-device statistical bandit learner states keyed by network fingerprint (operator + network/ASN + hashed SSID). */
+  fingerprints?: Record<string, BanditState>;
   /** Last updated timestamp (ms). */
   updatedAt: number;
 }
@@ -66,6 +83,7 @@ interface ProfileStore {
 const MAX_PROFILES = 32;
 const MAX_HOSTS_PER_PROFILE = 32;
 const MAX_SERVERS_PER_PROFILE = 64;
+const MAX_FINGERPRINTS_PER_PROFILE = 16;
 const PROFILE_TTL_MS = 14 * 24 * 3600_000; // 14 days
 
 const OPERATORS: readonly { id: string; label: string; pattern: RegExp }[] = [
@@ -158,7 +176,14 @@ let autoLabel = "Default";
 let manualOpId: string | null = null;
 let activeKey = "default";
 let activeLabel = "Default";
+let lastNetName: string | null = null;
+let lastIspOrAsn: string | null = null;
+let activeFp = "default";
 let saveTimer: NodeJS.Timeout | null = null;
+
+function refreshFingerprint(): void {
+  activeFp = networkFingerprint(activeKey, lastNetName, lastIspOrAsn);
+}
 
 function ensureLoaded(): void {
   if (loaded) return;
@@ -170,6 +195,14 @@ function ensureLoaded(): void {
       const fresh: Record<string, OperatorProfile> = {};
       for (const [k, p] of Object.entries(raw.profiles)) {
         if (p && typeof p === "object" && typeof p.key === "string" && now - (p.updatedAt ?? 0) < PROFILE_TTL_MS) {
+          if (p.fingerprints && typeof p.fingerprints === "object") {
+            const normFps: Record<string, BanditState> = {};
+            for (const [fp, b] of Object.entries(p.fingerprints)) {
+              const nb = normalizeBanditState(b, fp);
+              if (nb && now - nb.updatedAt < PROFILE_TTL_MS) normFps[fp] = nb;
+            }
+            p.fingerprints = Object.keys(normFps).length ? normFps : undefined;
+          }
           fresh[k] = p;
         }
       }
@@ -219,8 +252,37 @@ function getOrCreate(key = activeKey, label = activeLabel): OperatorProfile {
   return p;
 }
 
-/** Switches the active operator/network profile (called on startup and network changes). */
+/** Gets or initializes (migrating legacy bestFragment/bestFront/lastDpi) the BanditState for the active fingerprint. */
+export function currentBanditState(now = Date.now()): BanditState {
+  const p = getOrCreate();
+  p.fingerprints ??= {};
+  let b = p.fingerprints[activeFp];
+  if (!b) {
+    b = createBanditState(
+      activeFp,
+      {
+        bestFragment: p.bestFragment?.name ?? p.bestFragment?.mode ?? null,
+        bestFront: p.bestFront ?? null,
+        preferRelay: p.preferRelay === true,
+        dpiVerdict: p.lastDpi?.verdict ?? null,
+        dnsPoisoned: p.lastDpi?.dnsPoisoned === true,
+      },
+      now,
+    );
+    p.fingerprints[activeFp] = b;
+    const keys = Object.keys(p.fingerprints);
+    if (keys.length > MAX_FINGERPRINTS_PER_PROFILE) {
+      keys.sort((x, y) => (p.fingerprints![x].updatedAt ?? 0) - (p.fingerprints![y].updatedAt ?? 0));
+      for (const old of keys.slice(0, keys.length - MAX_FINGERPRINTS_PER_PROFILE)) delete p.fingerprints[old];
+    }
+  }
+  return b;
+}
+
+/** Switches the active operator/network profile and refreshes the hashed-SSID network fingerprint. */
 export function setActiveNetwork(netName?: string | null, ispOrAsn?: string | null): OperatorProfile {
+  lastNetName = netName ?? null;
+  lastIspOrAsn = ispOrAsn ?? null;
   const detected = detectOperator(netName, ispOrAsn);
   autoKey = detected.key;
   autoLabel = detected.label;
@@ -228,6 +290,7 @@ export function setActiveNetwork(netName?: string | null, ispOrAsn?: string | nu
     activeKey = autoKey;
     activeLabel = autoLabel;
   }
+  refreshFingerprint();
   return getOrCreate(activeKey, activeLabel);
 }
 
@@ -237,6 +300,7 @@ export function setManualOperator(opId: string | null | undefined): OperatorProf
     manualOpId = null;
     activeKey = autoKey;
     activeLabel = autoLabel;
+    refreshFingerprint();
     return getOrCreate(activeKey, activeLabel);
   }
   const found = OPERATORS.find((o) => o.id === opId);
@@ -244,6 +308,7 @@ export function setManualOperator(opId: string | null | undefined): OperatorProf
   manualOpId = found.id;
   activeKey = `op:${found.id}`;
   activeLabel = found.label;
+  refreshFingerprint();
   return getOrCreate(activeKey, activeLabel);
 }
 
@@ -253,6 +318,9 @@ export const isManualOperator = (): boolean => manualOpId !== null;
 /** Active normalized operator/network key (e.g. "op:irancell", "default"). */
 export const activeNetworkKey = (): string => activeKey;
 
+/** Active privacy-preserving network fingerprint (operator + network/ASN + hashed SSID). */
+export const activeFingerprint = (): string => activeFp;
+
 /** Active human-readable operator/network label. */
 export const activeOperatorLabel = (): string => activeLabel;
 
@@ -261,34 +329,88 @@ export function currentOperatorProfile(): OperatorProfile {
   return getOrCreate(activeKey, activeLabel);
 }
 
+/** Selects a composite arm on the active network fingerprint using Thompson Sampling or UCB1. */
+export function pickSmartArm(opts: {
+  explore?: boolean;
+  algorithm?: BanditAlgorithm;
+  rng?: () => number;
+  filterByRoute?: BanditRouteOrder | null;
+} = {}): { arm: ArmStats; explored: boolean; bestArm: ArmStats } {
+  return selectArm(currentBanditState(), opts);
+}
+
+/** Records a real connection / post-connect check / DPI outcome for `armId` and keeps legacy fields in sync. */
+export function recordSmartArmOutcome(
+  armId: string,
+  outcome: { ok: boolean; handshakeMs?: number; reward?: number; rstDetected?: boolean; weight?: number },
+  now = Date.now(),
+): ArmStats {
+  const b = currentBanditState(now);
+  const arm = updateArm(b, armId, outcome, now);
+  const p = getOrCreate();
+  if (outcome.ok) {
+    const spec = BANDIT_FRAGMENTS[arm.fragmentName];
+    if (spec) {
+      p.bestFragment = {
+        mode: spec.mode,
+        minLength: spec.minLength,
+        maxLength: spec.maxLength,
+        minIntervalMs: spec.minIntervalMs,
+        maxIntervalMs: spec.maxIntervalMs,
+        splitSni: spec.splitSni,
+        name: spec.name,
+      };
+    }
+    if (arm.frontHost) p.bestFront = arm.frontHost;
+    if (arm.routeOrder === "relay-fronting-direct") p.preferRelay = true;
+  }
+  p.updatedAt = now;
+  scheduleSave();
+  return arm;
+}
+
 export interface OperatorSummary {
   key: string;
   label: string;
+  fingerprint: string;
   manual: boolean;
   manualId: string | null;
   learnedStrategy: string | null;
   learnedFront: string | null;
+  bestRouteOrder: BanditRouteOrder | null;
   preferRelay: boolean;
+  successRate: number | null;
+  tries: number;
+  successes: number;
+  avgHandshakeMs: number | null;
   updatedAt: number;
 }
 
-/** Concise snapshot of the active operator and what Raman Fox has learned for it (for Settings UI). */
+/** Concise snapshot of the active operator and on-device learner stats (for Settings UI). */
 export function operatorSummary(): OperatorSummary {
   ensureLoaded();
   const p = store.profiles[activeKey];
+  const b = p?.fingerprints?.[activeFp];
+  const bs = banditSummary(b);
   return {
     key: activeKey,
     label: activeLabel,
+    fingerprint: activeFp,
     manual: manualOpId !== null,
     manualId: manualOpId,
-    learnedStrategy: p?.bestFragment ? (p.bestFragment.name ?? p.bestFragment.mode) : null,
-    learnedFront: p?.bestFront ?? null,
+    learnedStrategy: bs.bestStrategy ?? (p?.bestFragment ? (p.bestFragment.name ?? p.bestFragment.mode) : null),
+    learnedFront: bs.bestFront ?? p?.bestFront ?? null,
+    bestRouteOrder: bs.bestRouteOrder,
     preferRelay: p?.preferRelay === true,
+    successRate: bs.successRate,
+    tries: bs.tries,
+    successes: bs.successes,
+    avgHandshakeMs: bs.avgHandshakeMs,
     updatedAt: p?.updatedAt ?? 0,
   };
 }
 
-/** Clears learned Anti-DPI, fronting, relay, and server metrics for `key` (default: active operator) and persists. */
+/** Clears learned Anti-DPI, fronting, relay, bandit stats, and server metrics for `key` (default: active operator) and persists. */
 export function resetOperatorProfile(key = activeKey): void {
   ensureLoaded();
   delete store.profiles[key];
@@ -341,6 +463,7 @@ export function getLearnedFront(): string | null {
 export function recordDirectBlocked(blocked: boolean, now = Date.now()): void {
   const p = getOrCreate();
   p.preferRelay = blocked;
+  if (blocked) applyDpiPriors(currentBanditState(now), ["blocked"], now);
   p.updatedAt = now;
   scheduleSave();
 }
@@ -351,10 +474,29 @@ export function operatorPrefersRelay(): boolean {
   return store.profiles[activeKey]?.preferRelay === true;
 }
 
-/** Records a live DPI diagnostic verdict on the active operator profile. */
-export function recordDpiVerdict(verdict: string, strategy: string, now = Date.now()): void {
+/** Records a live DPI diagnostic verdict on the active operator profile and seeds bandit filtering priors. */
+export function recordDpiVerdict(
+  verdict: string,
+  strategy: string,
+  now = Date.now(),
+  opts?: { dnsPoisoned?: boolean; rstDetected?: boolean },
+): void {
   const p = getOrCreate();
-  p.lastDpi = { verdict, strategy, at: now };
+  p.lastDpi = {
+    verdict,
+    strategy,
+    at: now,
+    ...(opts?.dnsPoisoned ? { dnsPoisoned: true } : {}),
+    ...(opts?.rstDetected ? { rstDetected: true } : {}),
+  };
+  const hints: DpiFilterKind[] = [];
+  if (verdict === "sni-dpi") hints.push("sni-dpi");
+  else if (verdict === "blocked") hints.push("blocked");
+  else if (verdict === "clean") hints.push("clean");
+  else if (verdict === "rst-dpi") hints.push("rst-dpi");
+  if (opts?.dnsPoisoned) hints.push("dns-poison");
+  if (opts?.rstDetected) hints.push("rst-dpi");
+  if (hints.length) applyDpiPriors(currentBanditState(now), hints, now);
   p.updatedAt = now;
   scheduleSave();
 }
@@ -425,4 +567,7 @@ export function resetNetProfiles(): void {
   manualOpId = null;
   activeKey = "default";
   activeLabel = "Default";
+  lastNetName = null;
+  lastIspOrAsn = null;
+  activeFp = "default";
 }

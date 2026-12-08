@@ -19,7 +19,7 @@ import { IP_HOST, TRACE_HOST } from "./netinfo.js";
 import { relayServe, fakeName, realIp, setDirectTo, setDirectDial, setAroundTun, type AroundTun } from "./relaymode.js";
 import { udpAssociate, closeUdp } from "./udp.js";
 import { passRefused, useTunnel, tunnelInUse } from "./guardian.js";
-import { connectFragmentedTls, ensureFragmentBridge, fragmentForAttempt, fragmentOn, noteFragmentSuccess, type FragmentConfig } from "./fragment.js";
+import { connectFragmentedTls, ensureFragmentBridge, fragmentForAttempt, fragmentOn, noteFragmentFailure, noteFragmentSuccess, type FragmentConfig } from "./fragment.js";
 
 // Throttled stderr: a browser opens many connections, so don't repeat the same
 // failure more than once every few seconds.
@@ -190,7 +190,7 @@ async function dialServer(server: Upstream, ms: number, local: SocketOpts = {}, 
   if (fragmentOn()) await ensureFragmentBridge();
   const addresses = await addressesOf(server.ip ?? server.hostname, local.family ?? 0, ms);
   return new Promise<Dialled>((resolve, reject) => {
-    type Route = { raw: net.Socket; up?: tls.TLSSocket; frag?: FragmentConfig; tcp?: number; hello?: number; dead?: boolean; fail?: (err: Error) => void };
+    type Route = { raw: net.Socket; up?: tls.TLSSocket; frag?: FragmentConfig; sent?: number; tcp?: number; hello?: number; dead?: boolean; fail?: (err: Error) => void };
     const routes: Route[] = [];
     const ready: Route[] = []; // connected, their handshake not begun
     let shaking = 0; // handshakes under way
@@ -205,7 +205,7 @@ async function dialServer(server: Upstream, ms: number, local: SocketOpts = {}, 
       clearTimeout(stall);
       for (const r of routes) if (r !== win) (r.up ?? r.raw).destroy();
       if (!win?.up) return reject(err ?? new Error("connection failed"));
-      if (win.frag) noteFragmentSuccess(server.hostname, win.frag);
+      if (win.frag) noteFragmentSuccess(server.hostname, win.frag, Date.now(), win.sent ? Date.now() - win.sent : undefined);
       win.up.removeListener("error", win.fail!); // the caller's own, from here on
       resolve({ up: win.up, tcp: win.tcp!, hello: win.hello });
     };
@@ -216,7 +216,10 @@ async function dialServer(server: Upstream, ms: number, local: SocketOpts = {}, 
       if (r.dead || settled) return;
       r.dead = true;
       first ??= err;
-      if (r.up) shaking--;
+      if (r.up) {
+        shaking--;
+        if (r.frag) noteFragmentFailure(server.hostname, r.frag, { error: err, handshakeMs: r.sent ? Date.now() - r.sent : undefined });
+      }
       if (routes.every((x) => x.dead)) end(null, first);
       else next();
     };
@@ -226,6 +229,7 @@ async function dialServer(server: Upstream, ms: number, local: SocketOpts = {}, 
       hurry = false;
       shaking++;
       const sent = Date.now();
+      r.sent = sent;
       const frag = fragmentForAttempt(server.hostname, attempt++);
       r.frag = frag;
       const up = connectFragmentedTls(r.raw, { servername: server.hostname, ALPNProtocols: ["http/1.1"] }, frag);

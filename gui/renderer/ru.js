@@ -1159,6 +1159,10 @@ globalThis.RU = {
   "Copied": "Скопировано",
   "this release has no Android app yet": "в этом выпуске пока нет приложения для Android",
   // Raman Fox Anti-DPI, Operator Profile, Failover, Stability & Diagnostics controls
+  "Smart Learning (AI)": "Умное обучение (AI)",
+  "Stealth Fast": "Быстрый стелс",
+  "Smart Learning (AI): learns the best fragmentation, fronting, and route on this device with no cloud calls.": "Умное обучение (AI): статистически подбирает лучшую фрагментацию, фронтинг и маршрут прямо на устройстве без облачных запросов.",
+  "Success rate: {}% · {} tries{}": "Успешность: {}% · попыток: {}{}",
   "Auto": "Авто",
   "Standard": "Стандарт",
   "Strong": "Усиленный",

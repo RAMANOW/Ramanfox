@@ -43,17 +43,30 @@ export const FRONT_HOSTS: readonly string[] = Object.freeze([
 const SCRIPT = "script.google.com";
 
 let frontIdx = 0;
+let preferredFront: string | null = null;
 
-/** Active Domain Fronting TLS SNI for the current operator (learned host first, else FRONT_HOSTS[frontIdx]). */
+/** Active Domain Fronting TLS SNI for the current operator (smart-selected host, then learned host, else FRONT_HOSTS[frontIdx]). */
 export function activeFront(): string {
+  if (preferredFront && FRONT_HOSTS.includes(preferredFront)) return preferredFront;
   const learned = getLearnedFront();
   if (learned && FRONT_HOSTS.includes(learned)) return learned;
   return FRONT_HOSTS[frontIdx % FRONT_HOSTS.length];
 }
 
+/** Temporarily sets the preferred fronting host for the active Smart Learning arm (pass null to clear). */
+export function setPreferredFront(host: string | null): void {
+  const next = host && FRONT_HOSTS.includes(host) ? host : null;
+  if (next !== preferredFront) {
+    preferredFront = next;
+    relayAgent.destroy();
+    frontAgent.destroy();
+  }
+}
+
 /** Rotates to the next healthy fronting host after a network/TLS failure on `failed` and clears idle sockets. */
 export function rotateFront(failed?: string): string {
   const cur = failed ?? activeFront();
+  preferredFront = null;
   const curIdx = FRONT_HOSTS.indexOf(cur);
   frontIdx = ((curIdx >= 0 ? curIdx : frontIdx) + 1) % FRONT_HOSTS.length;
   const next = FRONT_HOSTS[frontIdx];
@@ -67,6 +80,7 @@ export function rotateFront(failed?: string): string {
 /** Resets in-memory front rotation index (tests). */
 export function resetFront(): void {
   frontIdx = 0;
+  preferredFront = null;
 }
 
 // Google's sites that its front ends serve and a censor blocks by name: fronted (MasterHttpRelayVPN's list, and gstatic.com).

@@ -1160,6 +1160,10 @@ globalThis.FA = {
   "Copied": "کپی شد",
   "this release has no Android app yet": "این نسخه هنوز برنامهٔ Android ندارد",
   // Raman Fox Anti-DPI, Operator Profile, Failover, Stability & Diagnostics controls
+  "Smart Learning (AI)": "یادگیری هوشمند (AI)",
+  "Stealth Fast": "مخفی سریع",
+  "Smart Learning (AI): learns the best fragmentation, fronting, and route on this device with no cloud calls.": "یادگیری هوشمند (AI): بهترین روش تکه‌سازی، فرانتینگ و ترتیب مسیر را به‌صورت آماری روی همین گوشی و بدون هیچ ارتباط ابری یاد می‌گیرد.",
+  "Success rate: {}% · {} tries{}": "نرخ موفقیت: {}% · {} تلاش{}",
   "Auto": "خودکار",
   "Standard": "استاندارد",
   "Strong": "قوی",

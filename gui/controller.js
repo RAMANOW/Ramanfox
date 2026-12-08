@@ -24,8 +24,8 @@ import { helperFor, helperInstalled, helperReady } from "./dist/helper.js";
 import { loadSettings, saveSettings, proxyHost, validPort, loginFor, telegramLink, onJoin, ruleable, withNetRule, withHidden } from "./dist/settings.js";
 import { startTokenReceiver, loadSavedToken, saveToken, forgetToken, tokenProblem } from "./dist/tokenserver.js";
 import { startProxy, onProxyWarning, onServerTrouble, checkSite, checkVpn, VpnCheckError, netState, onNetState, reach, watchReach, NET_CUT, warmUp, closeWarm } from "./dist/proxy.js";
-import { ensureFragmentBridge, useFragment, resolveFragmentConfig, resetFragmentMemory } from "./dist/fragment.js";
-import { setActiveNetwork, setManualOperator, resetOperatorProfile, operatorSummary, flushNetProfiles, recordDirectBlocked } from "./dist/netprofile.js";
+import { ensureFragmentBridge, useFragment, resolveFragmentConfig, resetFragmentMemory, beginSmartConnect, currentSmartDecision, clearSmartDecision } from "./dist/fragment.js";
+import { setActiveNetwork, setManualOperator, resetOperatorProfile, operatorSummary, flushNetProfiles, recordDirectBlocked, recordSmartArmOutcome } from "./dist/netprofile.js";
 import { postConnectCheck, probeDpi, formatDiagnosticReport } from "./dist/diagnostics.js";
 import { ServerCheck, sortLocations, FASTEST_CODE } from "./dist/servercheck.js";
 import { startSmartDns, smartDnsHost, smartDnsProblem } from "./dist/smartdns.js";
@@ -41,7 +41,7 @@ import { GlobalSession, sudoPriv, adminPriv, isPrivileged, validateSudo, sudoUse
 import { VERSION } from "./dist/update.js";
 import { countryName, gb, shortDate } from "./dist/ui.js";
 import { order, loadLastCountry, saveLastCountry } from "./dist/tui.js";
-import { relayCheck, relayTest, relayStats, onRelayNotice, onRelaySplit, rotateFront } from "./dist/relaymode.js";
+import { relayCheck, relayTest, relayStats, onRelayNotice, onRelaySplit, rotateFront, setPreferredFront } from "./dist/relaymode.js";
 import { updateWays } from "./dist/ways.js";
 import { caTrusted, setCaTrust, envLines } from "./dist/catrust.js";
 import { loadCa } from "./dist/mitm.js";
@@ -1293,6 +1293,7 @@ export class Controller extends EventEmitter {
     let country = null;
     let relay = null;
     let fastest = false; // "Fastest here": `country` is its pick
+    let smart = null;
     try {
       if (looked && !(await this.#online(code, again, quiet, signal))) return null;
       step = "getting the locations";
@@ -1302,7 +1303,17 @@ export class Controller extends EventEmitter {
       relay = country === RELAY_ROW ? this.#relay() : null;
       fastest = country === FASTEST_ROW;
       this.#connecting = this.#selected = country.code;
-      if (fastest && this.#settings.failoverOrder === "relay-fronting-direct" && this.#relay() && !this.#android?.tv) {
+      if (this.#settings.antiDpiMode === "smart") {
+        // Explore at most once on a fresh connection; mid-session switches exploit the best known arm
+        smart = beginSmartConnect({ fresh: !this.#active });
+        setPreferredFront(smart.arm.frontHost);
+        log(`smart-ai: picked ${smart.arm.id}${smart.explored ? ` (exploring; fallback ${smart.bestArm.id})` : " (best known)"}`);
+      } else {
+        clearSmartDecision();
+        setPreferredFront(null);
+      }
+      const effectiveOrder = this.#settings.failoverOrder ?? smart?.arm.routeOrder ?? "direct-relay-fronting";
+      if (fastest && effectiveOrder === "relay-fronting-direct" && this.#relay() && !this.#android?.tv) {
         const candidate = this.#relay();
         step = "checking your relay";
         this.#say("info", "connecting through your relay…");
@@ -1394,6 +1405,9 @@ export class Controller extends EventEmitter {
       this.#followNet();
       log(`connect: connected in ${took()}`);
       this.#say("ok", relay ? "connected through your relay" : "connected");
+      if (smart && relay) {
+        recordSmartArmOutcome(smart.arm.id, { ok: true, handshakeMs: Math.max(1, Date.now() - since) });
+      }
       if (!relay && this.#conn?.server) {
         recordDirectBlocked(false);
         warmUp(this.#conn.server); // pre-warm fragmented TLS tunnels for instant first requests
@@ -1408,6 +1422,14 @@ export class Controller extends EventEmitter {
         log(`connect: cancelled after ${took()}, while ${step}`);
         this.#say("info", "cancelled");
       } else {
+        if (smart) {
+          const msg = thrown instanceof Error ? thrown.message : String(thrown ?? "");
+          recordSmartArmOutcome(smart.arm.id, {
+            ok: false,
+            handshakeMs: Math.max(1, Date.now() - since),
+            rstDetected: /ECONNRESET|ERR_SSL|reset|hang up/i.test(msg),
+          });
+        }
         log(`connect: failed after ${took()}, while ${step}`);
         const err = signal.aborted ? new Error(`no answer within ${this.#connectLimit / 1000} s, while ${step}`) : thrown;
         const target = fastest ? FASTEST_CODE : (country?.code ?? code ?? this.#selected);
@@ -1747,11 +1769,15 @@ export class Controller extends EventEmitter {
     return this.#changeSetting({ appsProxy: on === true });
   }
 
-  /** Settings → Anti-DPI mode: "auto" | "standard" | "strong" | "off". */
+  /** Settings → Anti-DPI mode: "smart" | "auto" | "standard" | "strong" | "off". */
   async setAntiDpiMode(mode) {
-    if (!["auto", "standard", "strong", "off"].includes(mode)) return false;
+    if (!["smart", "auto", "standard", "strong", "off"].includes(mode)) return false;
     const ok = await this.#changeSetting({ antiDpiMode: mode === "auto" ? undefined : mode });
     if (ok) {
+      if (mode !== "smart") {
+        clearSmartDecision();
+        setPreferredFront(null);
+      }
       closeWarm();
       log(`anti-dpi: mode set to ${mode}`);
     }
@@ -1777,6 +1803,8 @@ export class Controller extends EventEmitter {
     const ok = await this.#changeSetting({ operatorOverride: clean ?? undefined });
     if (ok) {
       setManualOperator(clean);
+      clearSmartDecision();
+      setPreferredFront(null);
       closeWarm();
       this.#servers.forget();
       void this.#servers.look(this.#countries);
@@ -1786,10 +1814,12 @@ export class Controller extends EventEmitter {
     return ok;
   }
 
-  /** Settings → Operator profile: clears learned strategy, fronting host, and server metrics for the active operator. */
+  /** Settings → Operator profile: clears learned strategy, fronting host, bandit stats, and server metrics for the active operator. */
   resetOperatorProfile() {
     resetOperatorProfile();
     resetFragmentMemory();
+    clearSmartDecision();
+    setPreferredFront(null);
     closeWarm();
     this.#servers.forget();
     void this.#servers.look(this.#countries);
@@ -2787,6 +2817,18 @@ export class Controller extends EventEmitter {
     if (gen !== this.#postCheckGen || this.#active !== country || this.#busy || this.#lost) return null;
     this.#netCheckReport = report;
     if (!relay && server && report.services.speedKbps > 0) this.#servers.recordSpeed(server, report.services.speedKbps);
+    // Feed real post-connect check outcome into the on-device Smart Learning bandit arm
+    const activeSmart = currentSmartDecision();
+    if (this.#settings.antiDpiMode === "smart" && activeSmart) {
+      const ratio = report.services.ok / Math.max(1, report.services.total);
+      const reward = report.status === "ok" ? 0.85 + 0.15 * ratio : report.status === "degraded" ? 0.35 : 0;
+      recordSmartArmOutcome(activeSmart.arm.id, {
+        ok: report.status === "ok",
+        handshakeMs: report.services.avgMs || undefined,
+        reward,
+        weight: 0.75,
+      });
+    }
     this.#changed();
     if (!report.needsSwitch) {
       this.#say("ok", report.summary);

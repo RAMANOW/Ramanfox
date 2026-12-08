@@ -38,7 +38,7 @@ export interface Settings {
   postConnectCheck?: false;
 }
 
-export type AntiDpiMode = "auto" | "standard" | "strong" | "off";
+export type AntiDpiMode = "smart" | "auto" | "standard" | "strong" | "off";
 export type FragmentStrategyChoice = "auto" | "tlshello" | "tlshello-sni-split" | "tlshello-ch-split" | "tlshello-stealth" | "tcp";
 export type FailoverOrder = "direct-relay-fronting" | "direct-fronting-relay" | "relay-fronting-direct";
 
@@ -140,7 +140,7 @@ export function parseSettings(json: string): Settings {
     ...(o.sort === "free" || o.sort === "name" ? { sort: o.sort } : {}),
     ...(parseMotion(o.motion) && { motion: parseMotion(o.motion) }),
     ...(o.appsProxy === true && { appsProxy: true }),
-    ...(o.antiDpiMode === "standard" || o.antiDpiMode === "strong" || o.antiDpiMode === "off" ? { antiDpiMode: o.antiDpiMode } : {}),
+    ...(o.antiDpiMode === "smart" || o.antiDpiMode === "standard" || o.antiDpiMode === "strong" || o.antiDpiMode === "off" ? { antiDpiMode: o.antiDpiMode } : {}),
     ...(typeof o.fragmentStrategy === "string" && FRAG_STRATEGIES.has(o.fragmentStrategy) ? { fragmentStrategy: o.fragmentStrategy as Exclude<FragmentStrategyChoice, "auto"> } : {}),
     ...(typeof o.operatorOverride === "string" && OPERATOR_IDS.has(o.operatorOverride) ? { operatorOverride: o.operatorOverride } : {}),
     ...(o.autoFailover === false && { autoFailover: false as const }),
