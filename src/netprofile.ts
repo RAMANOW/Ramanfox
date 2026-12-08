@@ -83,6 +83,10 @@ const OPERATORS: readonly { id: string; label: string; pattern: RegExp }[] = [
   { id: "afranet", label: "Afranet", pattern: /afranet|افرانت|AS25184/i },
 ];
 
+export const KNOWN_OPERATORS: readonly { id: string; label: string }[] = Object.freeze(
+  OPERATORS.map(({ id, label }) => Object.freeze({ id, label })),
+);
+
 /**
  * Classifies a network name and/or ISP/ASN string into a stable operator/network key and display label.
  * Pure.
@@ -118,6 +122,25 @@ export function scoreServerStats(s: ServerStats | undefined): number | null {
   return Math.max(1, Math.round(s.emaMs + jitterPenalty + failPenalty - speedBonus));
 }
 
+/**
+ * Converts server latency, jitter, reliability, and measured throughput into a 1–100 smart server
+ * quality score for display in the Locations list (higher is better). Pure.
+ */
+export function serverQualityPercent(s: ServerStats | undefined, liveMs?: number): number | null {
+  const ms = s && s.ok > 0 ? s.emaMs : liveMs;
+  if (ms === undefined || !Number.isFinite(ms) || ms < 0) return null;
+  let score = Math.max(10, Math.min(100, Math.round(108 - ms * 0.1)));
+  if (s) {
+    const total = s.ok + s.fail;
+    const failRate = total > 0 ? s.fail / total : 0;
+    if (s.ok === 0 && s.fail > 0) return 5;
+    score -= Math.min(15, Math.round(s.jitterMs * 0.1));
+    score -= Math.round(failRate * 45);
+    if (s.kbps > 0) score += Math.min(10, Math.round(Math.log2(1 + s.kbps / 128) * 3));
+  }
+  return Math.max(1, Math.min(100, Math.round(score)));
+}
+
 let customFile: string | null = null;
 const profileFile = () => customFile ?? join(userHome(), ".config", "foxhole-vpn", "netprofiles.json");
 
@@ -130,6 +153,9 @@ export function setNetProfilePath(path: string | null): void {
 
 let loaded = false;
 let store: ProfileStore = { version: 1, profiles: {} };
+let autoKey = "default";
+let autoLabel = "Default";
+let manualOpId: string | null = null;
 let activeKey = "default";
 let activeLabel = "Default";
 let saveTimer: NodeJS.Timeout | null = null;
@@ -196,10 +222,33 @@ function getOrCreate(key = activeKey, label = activeLabel): OperatorProfile {
 /** Switches the active operator/network profile (called on startup and network changes). */
 export function setActiveNetwork(netName?: string | null, ispOrAsn?: string | null): OperatorProfile {
   const detected = detectOperator(netName, ispOrAsn);
-  activeKey = detected.key;
-  activeLabel = detected.label;
+  autoKey = detected.key;
+  autoLabel = detected.label;
+  if (!manualOpId) {
+    activeKey = autoKey;
+    activeLabel = autoLabel;
+  }
   return getOrCreate(activeKey, activeLabel);
 }
+
+/** Manually pins a known operator profile (e.g. "irancell", "mci"), or passes null/"auto" to restore auto-detection. */
+export function setManualOperator(opId: string | null | undefined): OperatorProfile {
+  if (!opId || opId === "auto") {
+    manualOpId = null;
+    activeKey = autoKey;
+    activeLabel = autoLabel;
+    return getOrCreate(activeKey, activeLabel);
+  }
+  const found = OPERATORS.find((o) => o.id === opId);
+  if (!found) return getOrCreate(activeKey, activeLabel);
+  manualOpId = found.id;
+  activeKey = `op:${found.id}`;
+  activeLabel = found.label;
+  return getOrCreate(activeKey, activeLabel);
+}
+
+/** True when the user manually selected an operator instead of auto-detection. */
+export const isManualOperator = (): boolean => manualOpId !== null;
 
 /** Active normalized operator/network key (e.g. "op:irancell", "default"). */
 export const activeNetworkKey = (): string => activeKey;
@@ -210,6 +259,40 @@ export const activeOperatorLabel = (): string => activeLabel;
 /** Returns a read-only snapshot of the current operator profile (if any). */
 export function currentOperatorProfile(): OperatorProfile {
   return getOrCreate(activeKey, activeLabel);
+}
+
+export interface OperatorSummary {
+  key: string;
+  label: string;
+  manual: boolean;
+  manualId: string | null;
+  learnedStrategy: string | null;
+  learnedFront: string | null;
+  preferRelay: boolean;
+  updatedAt: number;
+}
+
+/** Concise snapshot of the active operator and what Raman Fox has learned for it (for Settings UI). */
+export function operatorSummary(): OperatorSummary {
+  ensureLoaded();
+  const p = store.profiles[activeKey];
+  return {
+    key: activeKey,
+    label: activeLabel,
+    manual: manualOpId !== null,
+    manualId: manualOpId,
+    learnedStrategy: p?.bestFragment ? (p.bestFragment.name ?? p.bestFragment.mode) : null,
+    learnedFront: p?.bestFront ?? null,
+    preferRelay: p?.preferRelay === true,
+    updatedAt: p?.updatedAt ?? 0,
+  };
+}
+
+/** Clears learned Anti-DPI, fronting, relay, and server metrics for `key` (default: active operator) and persists. */
+export function resetOperatorProfile(key = activeKey): void {
+  ensureLoaded();
+  delete store.profiles[key];
+  flushNetProfiles();
 }
 
 /** Records a winning Anti-DPI strategy for `host` on the active operator/network. */
@@ -337,6 +420,9 @@ export function resetNetProfiles(): void {
   }
   loaded = false;
   store = { version: 1, profiles: {} };
+  autoKey = "default";
+  autoLabel = "Default";
+  manualOpId = null;
   activeKey = "default";
   activeLabel = "Default";
 }

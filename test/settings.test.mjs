@@ -88,3 +88,21 @@ for (const v of [true, 0, "false", null]) assert.ok(!("countSites" in parseSetti
 assert.deepEqual(withHidden(["a.com"], "b.com", true), ["a.com", "b.com"]);
 assert.deepEqual(withHidden(["a.com"], "a.com", true), ["a.com"], "hiding twice: once");
 assert.equal(withHidden(["a.com"], "a.com", false), undefined, "the last one shown: none");
+
+// Raman Fox Anti-DPI, Operator Profile, Failover & Stability settings
+assert.equal(parseSettings("{}").antiDpiMode, undefined, "antiDpiMode defaults to auto (omitted)");
+assert.equal(parseSettings(JSON.stringify({ antiDpiMode: "strong" })).antiDpiMode, "strong");
+assert.equal(parseSettings(JSON.stringify({ antiDpiMode: "off" })).antiDpiMode, "off");
+assert.equal(parseSettings(JSON.stringify({ antiDpiMode: "invalid" })).antiDpiMode, undefined);
+assert.equal(parseSettings(JSON.stringify({ fragmentStrategy: "tlshello-stealth" })).fragmentStrategy, "tlshello-stealth");
+assert.equal(parseSettings(JSON.stringify({ fragmentStrategy: "bogus" })).fragmentStrategy, undefined);
+assert.equal(parseSettings(JSON.stringify({ operatorOverride: "irancell" })).operatorOverride, "irancell");
+assert.equal(parseSettings(JSON.stringify({ operatorOverride: "unknown-isp" })).operatorOverride, undefined);
+assert.equal(parseSettings(JSON.stringify({ autoFailover: false })).autoFailover, false);
+assert.ok(!("autoFailover" in parseSettings(JSON.stringify({ autoFailover: true }))), "autoFailover true omitted");
+assert.equal(parseSettings(JSON.stringify({ failoverOrder: "relay-fronting-direct" })).failoverOrder, "relay-fronting-direct");
+assert.equal(parseSettings(JSON.stringify({ failoverOrder: "direct-relay-fronting" })).failoverOrder, undefined);
+assert.equal(parseSettings(JSON.stringify({ killSwitch: false })).killSwitch, false);
+assert.equal(parseSettings(JSON.stringify({ autoReconnect: false })).autoReconnect, false);
+assert.equal(parseSettings(JSON.stringify({ postConnectCheck: false })).postConnectCheck, false);
+console.log("ok - Anti-DPI, operator, failover, kill switch, auto-reconnect, and post-connect check settings");

@@ -6,7 +6,7 @@
 import type { Country, Server } from "./serverlist.js";
 import { knockServer, reach } from "./proxy.js";
 import { log } from "./log.js";
-import { recordServerMetric, serverScoreOnOperator } from "./netprofile.js";
+import { getServerMetric, recordServerMetric, serverQualityPercent, serverScoreOnOperator } from "./netprofile.js";
 
 /**
  * A location as heard here (ServerCheck.of): "ok" (its quickest server's ms, when a look timed it), "blocked" (none of
@@ -263,6 +263,19 @@ export class ServerCheck {
     if (ok) return ms === undefined ? { s: "ok" } : { s: "ok", ms };
     if (usable.length && heard === usable.length) return { s: "blocked" };
     return looking ? { s: "checking" } : null;
+  }
+
+  /** Smart server quality score (1-100, higher is better) for `c` on the active network, or null if unknown/blocked. */
+  scoreOf(c: Country): number | null {
+    let best: number | null = null;
+    for (const s of c.servers) {
+      if (s.quarantined) continue;
+      const h = this.#heard.get(id(s));
+      if (!h?.ok) continue;
+      const q = serverQualityPercent(this.#useProfile ? getServerMetric(id(s)) : undefined, h.ms);
+      if (q !== null && (best === null || q > best)) best = q;
+    }
+    return best;
   }
 
   /** The Locations' head (HereSummary); null before any look, and while none is under way. */

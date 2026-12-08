@@ -47,6 +47,8 @@ export interface FragmentConfig {
   strategy?: FragmentStrategy;
   /** Human-readable preset name for logs and diagnostics. */
   name?: string;
+  /** When true, attempt 0 uses this config before consulting learned operator history (user-selected mode/strategy). */
+  pinned?: boolean;
 }
 
 /** Upper bound on fragments per ClientHello so large post-quantum handshakes stay snappy. */
@@ -83,7 +85,10 @@ export function normalizeFragment(cfg: Partial<FragmentConfig> | undefined): Fra
   const splitSni = typeof cfg?.splitSni === "boolean" ? cfg.splitSni : base.splitSni;
   const strategy: FragmentStrategy = cfg?.strategy === "sni-ultra" || cfg?.strategy === "ch-head" ? cfg.strategy : "standard";
   const name = typeof cfg?.name === "string" && cfg.name ? cfg.name : !enabled || mode === "off" ? "off" : strategy !== "standard" ? `${mode}-${strategy}` : mode;
-  return { enabled, mode, minLength, maxLength, minIntervalMs, maxIntervalMs, splitSni, strategy, name };
+  const pinned = cfg?.pinned === true;
+  return pinned
+    ? { enabled, mode, minLength, maxLength, minIntervalMs, maxIntervalMs, splitSni, strategy, name, pinned }
+    : { enabled, mode, minLength, maxLength, minIntervalMs, maxIntervalMs, splitSni, strategy, name };
 }
 
 let source: () => FragmentConfig = envDefault;
@@ -124,10 +129,30 @@ export const FRAGMENT_PROFILES: readonly Readonly<FragmentConfig>[] = Object.fre
   Object.freeze({ enabled: true, mode: "tlshello", minLength: 4, maxLength: 14, minIntervalMs: 10, maxIntervalMs: 25, splitSni: true, strategy: "standard", name: "tlshello-micro" }),
   Object.freeze({ enabled: true, mode: "tlshello", minLength: 2, maxLength: 6, minIntervalMs: 6, maxIntervalMs: 18, splitSni: true, strategy: "sni-ultra", name: "tlshello-sni-split" }),
   Object.freeze({ enabled: true, mode: "tlshello", minLength: 2, maxLength: 12, minIntervalMs: 8, maxIntervalMs: 20, splitSni: true, strategy: "ch-head", name: "tlshello-ch-split" }),
+  // Iran 2026 stateful/timing DPI bypass: uneven 1-7 B slices across SNI with wide 18-55 ms randomized jitter
+  Object.freeze({ enabled: true, mode: "tlshello", minLength: 1, maxLength: 7, minIntervalMs: 18, maxIntervalMs: 55, splitSni: true, strategy: "sni-ultra", name: "tlshello-stealth" }),
   Object.freeze({ enabled: true, mode: "tcp", minLength: 10, maxLength: 30, minIntervalMs: 5, maxIntervalMs: 15, splitSni: true, strategy: "standard", name: "tcp" }),
   Object.freeze({ enabled: true, mode: "tcp", minLength: 2, maxLength: 8, minIntervalMs: 8, maxIntervalMs: 18, splitSni: true, strategy: "sni-ultra", name: "tcp-micro" }),
   Object.freeze({ enabled: false, mode: "off", minLength: 10, maxLength: 40, minIntervalMs: 0, maxIntervalMs: 0, splitSni: false, strategy: "standard", name: "off" }),
 ]);
+
+/**
+ * Resolves user-selected Anti-DPI mode ("auto" | "standard" | "strong" | "off") and optional
+ * fragmentation strategy ("auto" | named profile) into a live FragmentConfig. Pure.
+ */
+export function resolveFragmentConfig(mode?: string | null, strategy?: string | null): FragmentConfig {
+  if (mode === "off") return { ...DEFAULT_FRAGMENT, enabled: false, mode: "off", name: "off", pinned: true };
+  if (strategy && strategy !== "auto") {
+    const picked = FRAGMENT_PROFILES.find((p) => p.name === strategy);
+    if (picked) return { ...picked, pinned: true };
+  }
+  if (mode === "strong") {
+    const stealth = FRAGMENT_PROFILES.find((p) => p.name === "tlshello-stealth")!;
+    return { ...stealth, pinned: true };
+  }
+  if (mode === "standard") return { ...DEFAULT_FRAGMENT, pinned: true };
+  return { ...DEFAULT_FRAGMENT };
+}
 
 /** Benign decoy SNIs used for Fake-SNI DPI probes and comparisons. */
 export const DECOY_SNIS: readonly string[] = Object.freeze([
@@ -189,27 +214,35 @@ const profileKey = (c: FragmentConfig) => `${c.enabled}:${c.mode}:${c.minLength}
 /**
  * Picks the Anti-DPI strategy for `attempt` (0, 1, 2, …) to `host` on the active operator:
  * - If Anti-DPI is disabled globally, always returns the disabled config.
- * - Starts with the last winning strategy for `(operator, host)` from in-memory cache or persisted
- *   operator profile, then escalates through the remaining FRAGMENT_PROFILES on retries / route races.
+ * - If the user pinned a mode or strategy, starts with `base` on attempt 0 and escalates on retries.
+ * - Otherwise starts with the last winning strategy for `(operator, host)` from in-memory cache or
+ *   persisted operator profile, then escalates through the remaining FRAGMENT_PROFILES on retries.
  */
 export function fragmentForAttempt(host: string, attempt: number, now = Date.now()): FragmentConfig {
   const base = currentFragment();
   if (!fragmentOn(base)) return base;
 
-  const netKey = activeNetworkKey();
-  const key = `${netKey}:${host.toLowerCase()}`;
-  const cached = winningProfile.get(key);
   let preferred: FragmentConfig = base;
-  if (cached && now - cached.at < MEMORY_TTL_MS) {
-    preferred = cached.cfg;
-  } else {
-    const learned = getLearnedFragment(host, undefined, now);
-    if (learned) {
-      preferred = normalizeFragment({
-        ...learned,
-        enabled: learned.mode !== "off",
-        strategy: learned.name?.includes("sni-split") || learned.name?.includes("tcp-micro") ? "sni-ultra" : learned.name?.includes("ch-split") ? "ch-head" : "standard",
-      });
+  if (!base.pinned) {
+    const netKey = activeNetworkKey();
+    const key = `${netKey}:${host.toLowerCase()}`;
+    const cached = winningProfile.get(key);
+    if (cached && now - cached.at < MEMORY_TTL_MS) {
+      preferred = cached.cfg;
+    } else {
+      const learned = getLearnedFragment(host, undefined, now);
+      if (learned) {
+        preferred = normalizeFragment({
+          ...learned,
+          enabled: learned.mode !== "off",
+          strategy:
+            learned.name?.includes("sni-split") || learned.name?.includes("stealth") || learned.name?.includes("tcp-micro")
+              ? "sni-ultra"
+              : learned.name?.includes("ch-split")
+                ? "ch-head"
+                : "standard",
+        });
+      }
     }
   }
 

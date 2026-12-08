@@ -46,6 +46,7 @@ object Phone {
           Core.answer(id, null)
         }
         "network" -> Core.answer(id, network(ctx))
+        "carrier" -> Core.answer(id, carrier(ctx))
         "wifiAccess" -> main.post { wifiAccess(ctx, id) }
         "device" -> Core.answer(id, JSONObject().put("tv", isTv(ctx)).put("name", deviceName(ctx)).put("disguise", Disguise.code(ctx)))
         "disguise" -> { // Settings → Look like a calculator: its code, or null to be Foxhole again
@@ -65,7 +66,10 @@ object Phone {
           Core.answer(id, null)
         }
         "vpnAllow" -> main.post { vpnAllow(ctx, id) }
-        "vpnStart" -> FoxholeService.vpnOn(ctx, id, args.getInt("port"), strings(args, "skip"), strings(args, "only"), args.optString("user"), args.optString("pass"))
+        "vpnStart" -> FoxholeService.vpnOn(
+          ctx, id, args.getInt("port"), strings(args, "skip"), strings(args, "only"),
+          args.optString("user"), args.optString("pass"), args.optBoolean("killSwitch", true),
+        )
         "apps" -> Core.answer(id, apps(ctx))
         "vpnStop" -> thread { // not on this thread, the core's way in: a start under way holds the tunnel till it's done
           FoxholeService.vpnOff(id)
@@ -99,6 +103,15 @@ object Phone {
   /** The name the user gave this device (Settings → About), else its model: shown on the other device. */
   private fun deviceName(ctx: Context): String =
     Settings.Global.getString(ctx.contentResolver, "device_name")?.takeIf { it.isNotBlank() } ?: Build.MODEL
+
+  /** Cellular carrier name (e.g. Irancell, IR-MCI, RighTel) when on mobile data, for per-operator Anti-DPI profiles. */
+  private fun carrier(ctx: Context): String? = runCatching {
+    val cm = ctx.getSystemService(ConnectivityManager::class.java)
+    val caps = cm.getNetworkCapabilities(cm.activeNetwork ?: return null) ?: return null
+    if (!caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) return null
+    val tm = ctx.getSystemService(android.telephony.TelephonyManager::class.java) ?: return null
+    (tm.networkOperatorName?.takeIf { it.isNotBlank() } ?: tm.simOperatorName?.takeIf { it.isNotBlank() })?.trim()
+  }.getOrNull()
 
   private fun network(ctx: Context): String? {
     val cm = ctx.getSystemService(ConnectivityManager::class.java)

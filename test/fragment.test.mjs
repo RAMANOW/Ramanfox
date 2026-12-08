@@ -25,6 +25,7 @@ import {
   normalizeFragment,
   noteFragmentSuccess,
   resetFragmentMemory,
+  resolveFragmentConfig,
   setAntiDpi,
   splitTcpChunks,
   splitTlsClientHello,
@@ -148,13 +149,13 @@ assert.equal(antiDpiOn(), true);
 assert.equal(currentFragment().mode, "tlshello");
 useFragment(() => ({ ...DEFAULT_FRAGMENT }));
 
-// 4b. Adaptive multi-strategy escalation (7 profiles), sni-ultra, ch-head, and Fake-SNI decoy
+// 4b. Adaptive multi-strategy escalation (8 profiles including tlshello-stealth), sni-ultra, ch-head, and Fake-SNI decoy
 const profDir = mkdtempSync(path.join(os.tmpdir(), "ramanfox-frag-prof-"));
 setNetProfilePath(path.join(profDir, "netprofiles.json"));
 resetNetProfiles();
 resetFragmentMemory();
 const t0 = 1_000_000;
-assert.equal(FRAGMENT_PROFILES.length, 7);
+assert.equal(FRAGMENT_PROFILES.length, 8);
 for (let i = 0; i < FRAGMENT_PROFILES.length; i++) {
   assert.deepEqual(fragmentForAttempt(host, i, t0), FRAGMENT_PROFILES[i], `attempt ${i}: ${FRAGMENT_PROFILES[i].name}`);
 }
@@ -173,7 +174,7 @@ assert.deepEqual(Buffer.concat(chHeadParts.map((p) => p.subarray(5))), hello.sub
 const decoy = buildFakeClientHello(DECOY_SNIS[1]);
 assert.equal(findSniRange(decoy)?.hostname, DECOY_SNIS[1], "fake ClientHello carries valid decoy SNI");
 
-noteFragmentSuccess(host, FRAGMENT_PROFILES[4], t0);
+noteFragmentSuccess(host, FRAGMENT_PROFILES.find((p) => p.name === "tcp"), t0);
 assert.equal(fragmentForAttempt(host, 0, t0 + 1000).mode, "tcp", "winning strategy promoted to attempt 0");
 assert.equal(fragmentForAttempt(host, 1, t0 + 1000).mode, "tlshello", "remaining strategies still follow on retries");
 setAntiDpi(false);
@@ -289,4 +290,26 @@ try {
   rmSync(dir, { recursive: true, force: true });
 }
 
-console.log("ok - Anti-DPI TLS ClientHello fragmentation: SNI split, TLS records, TCP chunks, live handshakes, and clean teardown");
+// 6. Mode & strategy resolver + Iran 2026 tlshello-stealth profile + pinned priority
+{
+  resetFragmentMemory();
+  const stealth = resolveFragmentConfig("strong", "auto");
+  assert.equal(stealth.name, "tlshello-stealth");
+  assert.equal(stealth.strategy, "sni-ultra");
+  assert.ok(stealth.minIntervalMs >= 18 && stealth.maxIntervalMs >= 50, "stealth uses wide timing jitter for stateful DPI");
+  assert.equal(stealth.pinned, true);
+
+  assert.equal(resolveFragmentConfig("off", "tlshello").enabled, false, "off mode disables fragmentation even if strategy is set");
+  assert.equal(resolveFragmentConfig("auto", "tcp").mode, "tcp", "explicit strategy overrides auto mode");
+  assert.equal(resolveFragmentConfig("auto", "auto").pinned, undefined, "auto+auto stays unpinned for operator learning");
+
+  // Pinned config wins attempt 0 even after a different learned strategy was recorded
+  noteFragmentSuccess("p.m1.fastly-masque.net", FRAGMENT_PROFILES.find((p) => p.name === "tcp"));
+  useFragment(() => resolveFragmentConfig("strong", "auto"));
+  assert.equal(fragmentForAttempt("p.m1.fastly-masque.net", 0).name, "tlshello-stealth", "pinned strong mode leads attempt 0");
+  assert.notEqual(fragmentForAttempt("p.m1.fastly-masque.net", 1).name, "tlshello-stealth", "retry attempt still escalates");
+  useFragment(DEFAULT_FRAGMENT);
+  resetFragmentMemory();
+}
+
+console.log("ok - Anti-DPI TLS ClientHello fragmentation: SNI split, stealth jitter, mode resolver, live handshakes, and clean teardown");

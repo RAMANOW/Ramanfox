@@ -27,7 +27,23 @@ export interface Settings {
   sort?: "free" | "name"; // how the Locations are listed (servercheck.ts sortLocations): Firefox's, free ones first, or by name; none: the quickest here first
   appsProxy?: boolean; // Raman Fox (phone): the proxy open to other apps on this phone, at `port`; off: whole-system mode's alone (controller.js #internal)
   motion?: Motion; // Settings → Reduce Motion (motion.ts): the device as the apps first found it, the user's choice, the notice
+  // Raman Fox Anti-DPI, Operator Profile, Failover & Stability settings (omitted when at default to keep settings.json clean)
+  antiDpiMode?: Exclude<AntiDpiMode, "auto">;
+  fragmentStrategy?: Exclude<FragmentStrategyChoice, "auto">;
+  operatorOverride?: string;
+  autoFailover?: false;
+  failoverOrder?: Exclude<FailoverOrder, "direct-relay-fronting">;
+  killSwitch?: false;
+  autoReconnect?: false;
+  postConnectCheck?: false;
 }
+
+export type AntiDpiMode = "auto" | "standard" | "strong" | "off";
+export type FragmentStrategyChoice = "auto" | "tlshello" | "tlshello-sni-split" | "tlshello-ch-split" | "tlshello-stealth" | "tcp";
+export type FailoverOrder = "direct-relay-fronting" | "direct-fronting-relay" | "relay-fronting-direct";
+
+const OPERATOR_IDS = new Set(["irancell", "mci", "rightel", "shatel", "tci", "mobinnet", "asiatech", "parsonline", "hiweb", "zitel", "respina", "afranet"]);
+const FRAG_STRATEGIES = new Set(["tlshello", "tlshello-sni-split", "tlshello-ch-split", "tlshello-stealth", "tcp"]);
 
 /** A network's rule: connect on joining it; or pause there (disconnect, and connect again as before on leaving it). */
 export type NetRule = "connect" | "pause";
@@ -124,6 +140,14 @@ export function parseSettings(json: string): Settings {
     ...(o.sort === "free" || o.sort === "name" ? { sort: o.sort } : {}),
     ...(parseMotion(o.motion) && { motion: parseMotion(o.motion) }),
     ...(o.appsProxy === true && { appsProxy: true }),
+    ...(o.antiDpiMode === "standard" || o.antiDpiMode === "strong" || o.antiDpiMode === "off" ? { antiDpiMode: o.antiDpiMode } : {}),
+    ...(typeof o.fragmentStrategy === "string" && FRAG_STRATEGIES.has(o.fragmentStrategy) ? { fragmentStrategy: o.fragmentStrategy as Exclude<FragmentStrategyChoice, "auto"> } : {}),
+    ...(typeof o.operatorOverride === "string" && OPERATOR_IDS.has(o.operatorOverride) ? { operatorOverride: o.operatorOverride } : {}),
+    ...(o.autoFailover === false && { autoFailover: false as const }),
+    ...(o.failoverOrder === "direct-fronting-relay" || o.failoverOrder === "relay-fronting-direct" ? { failoverOrder: o.failoverOrder } : {}),
+    ...(o.killSwitch === false && { killSwitch: false as const }),
+    ...(o.autoReconnect === false && { autoReconnect: false as const }),
+    ...(o.postConnectCheck === false && { postConnectCheck: false as const }),
   };
 }
 

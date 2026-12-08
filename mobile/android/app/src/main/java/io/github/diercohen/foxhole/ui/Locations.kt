@@ -87,7 +87,7 @@ import kotlinx.coroutines.launch
  * A row of the list: a location, or the relay not set up yet (`intro`: dimmed, and a tap says what it is); `here`:
  * whether its servers answer on this network (Model.kt Here).
  */
-private data class Spot(val code: String, val name: String, val en: String, val locked: Boolean, val available: Boolean, val intro: Boolean = false, val here: Here? = null, val to: String? = null)
+private data class Spot(val code: String, val name: String, val en: String, val locked: Boolean, val available: Boolean, val intro: Boolean = false, val here: Here? = null, val to: String? = null, val score: Int? = null)
 
 /** The Locations sheet's content (style.css .locations: a phone's from the bottom, a TV's from the side, 420 wide). */
 @Composable
@@ -104,7 +104,7 @@ fun ColumnScope.Locations(s: State, nav: Nav) {
     ?: Spot(RELAY, w.t("Relay"), "Relay", locked = false, available = false, intro = true)
   val count = s.countries.count { it.code != RELAY && it.code != FASTEST }
   // then "Fastest here" (the core sends it after the relay), then the countries
-  val all = listOfNotNull(relay) + s.countries.filter { it.code != RELAY }.map { Spot(it.code, it.name, it.en, it.locked, it.available, here = it.here, to = it.to) }
+  val all = listOfNotNull(relay) + s.countries.filter { it.code != RELAY }.map { Spot(it.code, it.name, it.en, it.locked, it.available, here = it.here, to = it.to, score = it.score) }
   val focus = LocalFocusManager.current
   val shown = all.filter { q.isEmpty() || it.name.lowercase().contains(q) || it.en.lowercase().contains(q) || it.code.lowercase() == q }
   // the line goes under the last of the relay and "Fastest here" shown, when countries follow
@@ -285,7 +285,7 @@ private fun LocRow(c: Spot, s: State, onClick: () -> Unit) {
           when {
             c.intro -> AnnotatedString(w.t("Not set up yet"))
             relay -> AnnotatedString(w.t("via Google · your Apps Script"))
-            else -> codeLine(c.code, here, blocked, w, p.ink3, p.ink4)
+            else -> codeLine(c.code, here, c.score, blocked, w, p.ink3, p.ink4, p.amber)
           },
           Modifier.padding(top = 1.dp),
           style = baseText().css(11f, color = p.ink3, spacing = if (LocalType.current.rtl) 0f else 0.08f), maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -311,10 +311,10 @@ private fun LocRow(c: Spot, s: State, onClick: () -> Unit) {
 internal val BlockedText = Color(0xFFFF8A99)
 
 /**
- * A country's code, then how quickly it answers here, or that it doesn't, or that it's being looked at (app.js rowHtml's
- * .here): after a dot, without the code's wide letter spacing.
+ * A country's code, then how quickly it answers here (plus smart server score 1–100 when measured),
+ * or that it doesn't, or that it's being looked at (app.js rowHtml's .here).
  */
-private fun codeLine(code: String, here: Here?, blocked: Boolean, w: Words, ink3: Color, ink4: Color): AnnotatedString = buildAnnotatedString {
+private fun codeLine(code: String, here: Here?, score: Int?, blocked: Boolean, w: Words, ink3: Color, ink4: Color, amber: Color): AnnotatedString = buildAnnotatedString {
   append(code)
   val (said, color) = when {
     here?.ok == true && here.ms > 0 -> w.t("{} ms", here.ms) to ink3
@@ -322,10 +322,19 @@ private fun codeLine(code: String, here: Here?, blocked: Boolean, w: Words, ink3
     here?.checking == true -> w.t("checking…") to ink4
     else -> return@buildAnnotatedString
   }
-  // isolated (FSI … PDI, as style.css .here's unicode-bidi): "NL · 124 ms" in a right-to-left line too, not "124 · NL ms"
+  // isolated (FSI … PDI, as style.css .here's unicode-bidi): "NL · 124 ms · ★95" in a right-to-left line too
   append("\u2068")
   withStyle(SpanStyle(color = ink4, letterSpacing = 0.em)) { append(" · ") }
   withStyle(SpanStyle(color = color, letterSpacing = 0.02.em)) { append(said) }
+  if (here?.ok == true && score != null && score > 0) {
+    val scoreColor = when {
+      score >= 80 -> MintText
+      score >= 50 -> amber
+      else -> BlockedText
+    }
+    withStyle(SpanStyle(color = ink4, letterSpacing = 0.em)) { append(" · ") }
+    withStyle(SpanStyle(color = scoreColor, fontWeight = FontWeight.SemiBold, letterSpacing = 0.02.em)) { append("★$score") }
+  }
   append("\u2069")
 }
 
@@ -353,7 +362,7 @@ internal fun ago(at: Long?, w: Words): String? {
 
 /**
  * "Fastest here"'s line (app.js fastestLine; its row and the Location card): where it goes now, how quickly that answers
- * and when that was heard; or that it's looking, or that none answers.
+ * and its smart score; or that it's looking, or that none answers.
  */
 internal fun fastestLine(c: Country?, s: State, w: Words): String {
   val to = s.country(c?.to)
@@ -364,9 +373,10 @@ internal fun fastestLine(c: Country?, s: State, w: Words): String {
   }
   val h = c?.here
   val ms = if (h?.ok == true && h.ms > 0) " · " + w.t("{} ms", h.ms) else ""
+  val sc = if (h?.ok == true && (c.score ?: 0) > 0) " · ★${c.score}" else ""
   val age = ago(s.servers?.at, w)?.let { " · $it" } ?: ""
-  // its flag (where: FlagText draws it), and isolated (FSI … PDI): "Netherlands · 124 ms" in a right-to-left line too
-  return "${where(to)}\u2068$ms$age\u2069"
+  // its flag (where: FlagText draws it), and isolated (FSI … PDI): "Netherlands · 124 ms · ★95" in a right-to-left line too
+  return "${where(to)}\u2068$ms$sc$age\u2069"
 }
 
 /** "Fastest here"'s row (app.js fastestRow): lit while it's what's connected, its line where it goes. */

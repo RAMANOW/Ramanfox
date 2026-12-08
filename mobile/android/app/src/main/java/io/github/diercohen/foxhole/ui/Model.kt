@@ -57,7 +57,7 @@ data class Usage(
  * A location; `here`: whether its servers answer on this network (src/servercheck.ts Here), null for the relay and
  * while not known. "Fastest here" (FASTEST): `to`, where it goes now (its pick, or the one it's connected to), `here` its.
  */
-@Immutable data class Country(val code: String, val name: String, val en: String, val locked: Boolean, val available: Boolean, val here: Here? = null, val to: String? = null)
+@Immutable data class Country(val code: String, val name: String, val en: String, val locked: Boolean, val available: Boolean, val here: Here? = null, val to: String? = null, val score: Int? = null)
 
 /** Whether a location's servers answer here: "ok" (`ms`: its quickest's, 0 when a connect heard it, not a look), "blocked", "checking". */
 @Immutable data class Here(val s: String, val ms: Int = 0) {
@@ -131,7 +131,59 @@ data class Settings(
   val lang: String?,
   val sort: String = "speed", // how the Locations are listed (controller.js setSort): "speed" (the default), "free" or "name"
   val appsProxy: Boolean = false, // Raman Fox: the proxy open to other apps on this phone (Settings); off, whole-system mode's alone
+  val antiDpiMode: String = "auto",
+  val fragmentStrategy: String = "auto",
+  val operatorOverride: String = "auto",
+  val autoFailover: Boolean = true,
+  val failoverOrder: String = "direct-relay-fronting",
+  val killSwitch: Boolean = true,
+  val autoReconnect: Boolean = true,
+  val postConnectCheck: Boolean = true,
 )
+
+@Immutable
+data class OperatorState(
+  val key: String,
+  val label: String,
+  val manual: Boolean,
+  val manualId: String?,
+  val learnedStrategy: String?,
+  val learnedFront: String?,
+  val preferRelay: Boolean,
+)
+
+@Immutable
+data class NetCheckReport(
+  val status: String,
+  val summary: String,
+  val route: String,
+  val dpiStrategy: String,
+  val ok: Int,
+  val total: Int,
+  val avgMs: Int,
+  val speedKbps: Int,
+  val leakStatus: String,
+  val leakReasons: List<String>,
+  val at: Long,
+)
+
+@Immutable data class NetCheckState(val running: Boolean, val report: NetCheckReport?)
+
+@Immutable data class DpiResultRow(val strategy: String, val ok: Boolean, val ms: Int)
+
+@Immutable
+data class DpiTestReport(
+  val host: String,
+  val verdict: String,
+  val recommended: String,
+  val echAvailable: Boolean,
+  val echPublicName: String?,
+  val dnsPoisoned: Boolean,
+  val results: List<DpiResultRow>,
+  val at: Long,
+)
+
+@Immutable data class DpiTestState(val running: Boolean, val report: DpiTestReport?)
 
 @Immutable data class ShareTg(val link: String, val qr: Qr?)
 
@@ -332,6 +384,9 @@ data class State(
   val relayOld: Boolean,
   val paused: Paused?, // from the notification's Pause, or a network's rule
   val disguise: String?, // Look like a calculator's code, while disguised
+  val operator: OperatorState? = null,
+  val netCheck: NetCheckState? = null,
+  val dpiTest: DpiTestState? = null,
 ) {
   /** The window's phase (app.js phase()): its colors and the orb's look. */
   val phase: Phase get() = when {
@@ -378,6 +433,7 @@ data class State(
           Country(
             c.optString("code"), c.optString("name"), c.optString("name"), c.optBoolean("locked"), c.optBoolean("available"),
             c.obj("here")?.let { h -> Here(h.optString("s"), h.optInt("ms")) }, c.str("to"),
+            if (c.has("score") && !c.isNull("score")) c.optInt("score") else null,
           )
         },
         servers = o.obj("servers")?.let {
@@ -420,6 +476,14 @@ data class State(
           st.optBoolean("share"), st.optInt("port", 1080), st.optString("username"), st.optString("password"),
           st.obj("relay")?.let { Relay(it.optString("deploymentId"), it.optBoolean("set")) }, st.str("lang"), st.str("sort") ?: "speed",
           st.optBoolean("appsProxy"),
+          antiDpiMode = st.str("antiDpiMode") ?: "auto",
+          fragmentStrategy = st.str("fragmentStrategy") ?: "auto",
+          operatorOverride = st.str("operatorOverride") ?: "auto",
+          autoFailover = st.optBoolean("autoFailover", true),
+          failoverOrder = st.str("failoverOrder") ?: "direct-relay-fronting",
+          killSwitch = st.optBoolean("killSwitch", true),
+          autoReconnect = st.optBoolean("autoReconnect", true),
+          postConnectCheck = st.optBoolean("postConnectCheck", true),
         ),
         lanIp = o.str("lanIp"),
         shareTg = o.obj("shareTg")?.let { ShareTg(it.optString("link"), Qr.of(it.obj("qr"))) },
@@ -459,6 +523,37 @@ data class State(
         relayOld = o.optBoolean("relayOld"),
         paused = o.obj("paused")?.let { Paused(it.str("code"), it.str("net")) },
         disguise = o.str("disguise"),
+        operator = o.obj("operator")?.let { op ->
+          OperatorState(
+            op.optString("key", "default"), op.optString("label", "Default"), op.optBoolean("manual"),
+            op.str("manualId"), op.str("learnedStrategy"), op.str("learnedFront"), op.optBoolean("preferRelay"),
+          )
+        },
+        netCheck = o.obj("netCheck")?.let { nc ->
+          NetCheckState(
+            nc.optBoolean("running"),
+            nc.obj("report")?.let { r ->
+              NetCheckReport(
+                r.optString("status"), r.optString("summary"), r.optString("route"), r.optString("dpiStrategy"),
+                r.optInt("ok"), r.optInt("total"), r.optInt("avgMs"), r.optInt("speedKbps"),
+                r.optString("leakStatus"), r.optJSONArray("leakReasons").strings(), r.optLong("at"),
+              )
+            },
+          )
+        },
+        dpiTest = o.obj("dpiTest")?.let { dt ->
+          DpiTestState(
+            dt.optBoolean("running"),
+            dt.obj("report")?.let { r ->
+              DpiTestReport(
+                r.optString("host"), r.optString("verdict"), r.optString("recommended"),
+                r.optBoolean("echAvailable"), r.str("echPublicName"), r.optBoolean("dnsPoisoned"),
+                r.optJSONArray("results").map { x -> DpiResultRow(x.optString("strategy"), x.optBoolean("ok"), x.optInt("ms")) },
+                r.optLong("at"),
+              )
+            },
+          )
+        },
       )
     }
   }

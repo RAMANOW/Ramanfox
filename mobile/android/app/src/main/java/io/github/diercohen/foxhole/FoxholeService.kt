@@ -45,7 +45,8 @@ class FoxholeService : VpnService() {
         val skip = intent.getStringArrayListExtra("skip").orEmpty()
         val only = intent.getStringArrayListExtra("only").orEmpty()
         val login = intent.getStringExtra("user").orEmpty() to intent.getStringExtra("pass").orEmpty()
-        thread { tunnelOn(id, port, skip, only, login) }
+        val killSwitch = intent.getBooleanExtra("killSwitch", true)
+        thread { tunnelOn(id, port, skip, only, login, killSwitch) }
       }
       PAUSE, RESUME, DISCONNECT -> Core.send("""{"t":"$action"}""") // the notification's buttons: the core does them
       SWITCH -> intent.getStringExtra("code")?.let { Core.send(JSONObject().put("t", "switch").put("code", it).toString()) }
@@ -70,9 +71,10 @@ class FoxholeService : VpnService() {
    * that's gone since is passed over.
    */
   @Synchronized
-  private fun tunnelOn(id: Int, port: Int, skip: List<String>, only: List<String>, login: Pair<String, String>) {
+  private fun tunnelOn(id: Int, port: Int, skip: List<String>, only: List<String>, login: Pair<String, String>, killSwitch: Boolean = true) {
     // turned off since it was asked (the core gave up on it, vpnOff): it doesn't come up after all, unknown to it
     if (id < stoppedAt) return Core.fail(id, "turned off meanwhile").also { idle() }
+    if (!killSwitch) tunnelOff()
     val prevTun = tun
     try {
       val builder = Builder()
@@ -90,7 +92,7 @@ class FoxholeService : VpnService() {
       val allowed = (only - packageName).count { pkg -> installed { builder.addAllowedApplication(pkg) } }
       if (allowed == 0) for (pkg in skip + packageName) installed { builder.addDisallowedApplication(pkg) }
       if (Build.VERSION.SDK_INT >= 29) builder.setMetered(false) // as metered as the network under it (Android 10+)
-      // Establish the new VPN interface BEFORE stopping the old one so apps never see an unprotected Kill Switch gap.
+      // When Kill Switch is on, establish the new VPN interface BEFORE stopping the old one so apps never see an unprotected gap.
       val fd = builder.establish() ?: error("Android didn't let Foxhole start its VPN") // shown as Raman Fox (Words.tr)
       if (prevTun != null) {
         tun = null
@@ -205,12 +207,12 @@ class FoxholeService : VpnService() {
     }
 
     /** Whole-system mode on, through the proxy on `port` (apps: see tunnelOn); answers the core's ask `id` once it's up (or not). */
-    fun vpnOn(ctx: Context, id: Int, port: Int, skip: ArrayList<String>, only: ArrayList<String>, user: String = "", pass: String = "") =
+    fun vpnOn(ctx: Context, id: Int, port: Int, skip: ArrayList<String>, only: ArrayList<String>, user: String = "", pass: String = "", killSwitch: Boolean = true) =
       ContextCompat.startForegroundService(
         ctx,
         Intent(ctx, FoxholeService::class.java).setAction(VPN_ON).putExtra("id", id).putExtra("port", port)
           .putStringArrayListExtra("skip", skip).putStringArrayListExtra("only", only)
-          .putExtra("user", user).putExtra("pass", pass),
+          .putExtra("user", user).putExtra("pass", pass).putExtra("killSwitch", killSwitch),
       )
 
     /** The core's last vpnStop (its ask's id): a start it asked for before that doesn't come up after it (tunnelOn). */

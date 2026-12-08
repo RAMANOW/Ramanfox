@@ -1,8 +1,10 @@
 // In-app live DPI testing, automatic post-connect network check, and sanitized shareable diagnostics.
 import assert from "node:assert/strict";
 import {
+  checkDnsPoisoning,
   checkServices,
   formatDiagnosticReport,
+  isPoisonedIranIp,
   lastDpiProbeReport,
   lastPostConnectReport,
   postConnectCheck,
@@ -123,7 +125,31 @@ try {
   assert.match(report, /=== Raman Fox Diagnostics ===/);
   assert.match(report, /Irancell \(MTN\)/);
   assert.match(report, /Post-Connect Check:/);
+  assert.match(report, /DNS poison:/);
   assert.ok(!report.includes("my-secret"));
+
+  // 5. Iran DNS poisoning detector (10.10.34.34-36 / 10.10.34.0/24)
+  assert.equal(isPoisonedIranIp("10.10.34.35"), true);
+  assert.equal(isPoisonedIranIp("10.10.34.36"), true);
+  assert.equal(isPoisonedIranIp("1.1.1.1"), false);
+  const poisonedCheck = await checkDnsPoisoning(["twitter.com"], async () => ["10.10.34.35"]);
+  assert.equal(poisonedCheck.poisoned, true);
+  const cleanCheck = await checkDnsPoisoning(["twitter.com"], async () => ["104.244.42.1"]);
+  assert.equal(cleanCheck.poisoned, false);
+  const dpiWithPoison = await probeDpi(
+    { host: "p.m1.fastly-masque.net", port: 2499 },
+    {
+      dialer: async (_t, cfg) => {
+        if (cfg.name === "tlshello-stealth") return 95;
+        throw new Error("reset");
+      },
+      echLookup: async () => null,
+      dnsCheck: async () => ({ poisoned: true, ips: ["10.10.34.35"] }),
+    },
+  );
+  assert.equal(dpiWithPoison.verdict, "sni-dpi");
+  assert.equal(dpiWithPoison.recommended, "tlshello-stealth");
+  assert.equal(dpiWithPoison.dnsPoisoned, true);
 } finally {
   resetDiagnostics();
   resetFragmentMemory();
@@ -132,4 +158,4 @@ try {
   rmSync(dir, { recursive: true, force: true });
 }
 
-console.log("ok - live DPI probe, automatic post-connect network check, and sanitized diagnostic report");
+console.log("ok - live DPI probe, Iran DNS poisoning detector, automatic post-connect network check, and sanitized diagnostic report");

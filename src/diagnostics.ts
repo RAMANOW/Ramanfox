@@ -1,6 +1,7 @@
 // In-app diagnostics, live DPI testing, automatic post-connect network verification, and
 // privacy-sanitized shareable diagnostic reports (Raman Fox).
 
+import dns from "node:dns";
 import net from "node:net";
 import { fetchEchConfig, runtimeSupportsEch, type EchLookupResult } from "./ech.js";
 import {
@@ -15,6 +16,40 @@ import { leakTest, viaProxy, type Fetch, type LeakProxy, type LeakResult } from 
 import { log } from "./log.js";
 import { activeOperatorLabel, currentOperatorProfile, recordDpiVerdict } from "./netprofile.js";
 import { activeFront } from "./relaymode.js";
+
+/** Iran's national filtering gateway poisons DNS queries for blocked domains to 10.10.34.34-36 (10.10.34.0/24). Pure. */
+export function isPoisonedIranIp(ip: string | null | undefined): boolean {
+  return typeof ip === "string" && /^10\.10\.34\.\d{1,3}$/.test(ip.trim());
+}
+
+const DNS_POISON_PROBES = ["twitter.com", "telegram.org"] as const;
+
+/** Checks whether local system DNS returns Iran's sinkhole IPs (10.10.34.x) for known filtered domains. */
+export async function checkDnsPoisoning(
+  hosts: readonly string[] = DNS_POISON_PROBES,
+  resolver?: (host: string) => Promise<string[]>,
+  timeoutMs = 2_500,
+): Promise<{ poisoned: boolean; ips: string[] }> {
+  const resolveHost =
+    resolver ??
+    ((h: string) =>
+      Promise.race([
+        dns.promises.resolve4(h),
+        new Promise<string[]>((_, rej) => setTimeout(() => rej(new Error("dns timeout")), timeoutMs).unref?.()),
+      ]));
+  const ips: string[] = [];
+  await Promise.all(
+    hosts.map(async (h) => {
+      try {
+        const res = await resolveHost(h);
+        if (Array.isArray(res)) ips.push(...res);
+      } catch {
+        /* ignore resolution failure */
+      }
+    }),
+  );
+  return { poisoned: ips.some((ip) => isPoisonedIranIp(ip)), ips };
+}
 
 export interface ServiceProbeTarget {
   name: string;
@@ -61,6 +96,7 @@ export interface DpiProbeReport {
   echAvailable: boolean;
   echPublicName: string | null;
   echRuntimeSupported: boolean;
+  dnsPoisoned: boolean;
   results: DpiStrategyResult[];
   at: number;
 }
@@ -133,6 +169,7 @@ export async function probeDpi(
     timeoutMs?: number;
     dialer?: StrategyDialer;
     echLookup?: (host: string) => Promise<EchLookupResult | null>;
+    dnsCheck?: () => Promise<{ poisoned: boolean; ips: string[] }>;
     strategies?: readonly FragmentConfig[];
   } = {},
 ): Promise<DpiProbeReport> {
@@ -140,13 +177,14 @@ export async function probeDpi(
   const dialer = opts.dialer ?? defaultStrategyDialer;
   const strategies = opts.strategies ?? [
     FRAGMENT_PROFILES.find((p) => p.mode === "off")!,
-    FRAGMENT_PROFILES[0], // tlshello
-    FRAGMENT_PROFILES[1], // tlshello-micro
-    FRAGMENT_PROFILES[2], // tlshello-sni-split
-    FRAGMENT_PROFILES[4], // tcp
+    FRAGMENT_PROFILES.find((p) => p.name === "tlshello")!,
+    FRAGMENT_PROFILES.find((p) => p.name === "tlshello-sni-split")!,
+    FRAGMENT_PROFILES.find((p) => p.name === "tlshello-stealth")!,
+    FRAGMENT_PROFILES.find((p) => p.name === "tcp")!,
   ].filter(Boolean);
 
   const echPromise = (opts.echLookup ?? ((h: string) => fetchEchConfig(h)))(target.host).catch(() => null);
+  const dnsPromise = (opts.dnsCheck ?? (() => checkDnsPoisoning()))().catch(() => ({ poisoned: false, ips: [] }));
   const results: DpiStrategyResult[] = [];
   let directOk = false;
   let bestFrag: { cfg: FragmentConfig; ms: number } | null = null;
@@ -173,7 +211,7 @@ export async function probeDpi(
     }
   }
 
-  const ech = await echPromise;
+  const [ech, dnsInfo] = await Promise.all([echPromise, dnsPromise]);
   const verdict: DpiProbeReport["verdict"] = directOk ? "clean" : bestFrag ? "sni-dpi" : "blocked";
   const recommended = bestFrag ? (bestFrag.cfg.name ?? bestFrag.cfg.mode) : directOk ? "off" : "relay-fronting";
 
@@ -188,11 +226,12 @@ export async function probeDpi(
     echAvailable: !!ech,
     echPublicName: ech?.configs[0]?.publicName ?? null,
     echRuntimeSupported: runtimeSupportsEch(),
+    dnsPoisoned: dnsInfo.poisoned,
     results,
     at: Date.now(),
   };
   lastDpiProbe = report;
-  log(`dpi: ${target.host} -> ${verdict} (best: ${recommended}, ECH: ${report.echAvailable ? report.echPublicName : "none"})`);
+  log(`dpi: ${target.host} -> ${verdict} (best: ${recommended}, ECH: ${report.echAvailable ? report.echPublicName : "none"}, DNS poison: ${report.dnsPoisoned ? "yes" : "no"})`);
   return report;
 }
 
@@ -318,7 +357,7 @@ export function formatDiagnosticReport(ctx: {
   ];
   if (lastDpiProbe) {
     header.push(
-      `Live DPI Test: ${lastDpiProbe.verdict} on ${lastDpiProbe.host} -> recommended ${lastDpiProbe.recommended} (ECH: ${lastDpiProbe.echAvailable ? lastDpiProbe.echPublicName : "none"})`,
+      `Live DPI Test: ${lastDpiProbe.verdict} on ${lastDpiProbe.host} -> recommended ${lastDpiProbe.recommended} (ECH: ${lastDpiProbe.echAvailable ? lastDpiProbe.echPublicName : "none"}, DNS poison: ${lastDpiProbe.dnsPoisoned ? "detected (10.10.34.x)" : "none"})`,
     );
   }
   if (lastPostConnect) {

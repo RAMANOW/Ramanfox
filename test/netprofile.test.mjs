@@ -10,16 +10,21 @@ import {
   flushNetProfiles,
   getLearnedFragment,
   getLearnedFront,
+  isManualOperator,
   operatorPrefersRelay,
+  operatorSummary,
   recordDirectBlocked,
   recordDpiVerdict,
   recordLearnedFragment,
   recordLearnedFront,
   recordServerMetric,
   resetNetProfiles,
+  resetOperatorProfile,
   scoreServerStats,
+  serverQualityPercent,
   serverScoreOnOperator,
   setActiveNetwork,
+  setManualOperator,
   setNetProfilePath,
 } from "../dist/netprofile.js";
 import { FRONT_HOSTS, activeFront, fronted, resetFront, rotateFront } from "../dist/relaymode.js";
@@ -93,10 +98,39 @@ try {
   recordServerMetric("us1.fastly-masque.net:2499", { ok: true, ms: 210 });
   recordServerMetric("us1.fastly-masque.net:2499", { ok: false });
   assert.ok(serverScoreOnOperator("de1.fastly-masque.net:2499") < serverScoreOnOperator("us1.fastly-masque.net:2499"));
+
+  // 5. Smart server quality percentage (1-100) for Locations UI
+  const qFast = serverQualityPercent({ emaMs: 120, jitterMs: 8, kbps: 2000, ok: 10, fail: 0, at: Date.now() });
+  const qSlow = serverQualityPercent({ emaMs: 550, jitterMs: 60, kbps: 100, ok: 5, fail: 5, at: Date.now() });
+  const qDead = serverQualityPercent({ emaMs: 400, jitterMs: 0, kbps: 0, ok: 0, fail: 3, at: Date.now() });
+  const qLive = serverQualityPercent(undefined, 180);
+  assert.ok(qFast >= 85 && qFast <= 100, `fast server quality high: ${qFast}`);
+  assert.ok(qFast > qSlow && qSlow > qDead, `quality order ${qFast} > ${qSlow} > ${qDead}`);
+  assert.ok(qLive >= 80 && qLive <= 100, `live-only ms produces valid score: ${qLive}`);
+
+  // 6. Manual operator override, operatorSummary(), and resetOperatorProfile()
+  setManualOperator("shatel");
+  assert.equal(isManualOperator(), true);
+  assert.equal(activeNetworkKey(), "op:shatel");
+  recordLearnedFragment("p.m1.fastly-masque.net", { mode: "tlshello", minLength: 1, maxLength: 7, minIntervalMs: 18, maxIntervalMs: 55, splitSni: true, name: "tlshello-stealth" });
+  const sum = operatorSummary();
+  assert.equal(sum.manual, true);
+  assert.equal(sum.manualId, "shatel");
+  assert.equal(sum.learnedStrategy, "tlshello-stealth");
+  // Network changes do not override a manual operator selection
+  setActiveNetwork("Irancell");
+  assert.equal(activeNetworkKey(), "op:shatel");
+  // Resetting active operator profile clears learned strategy
+  resetOperatorProfile();
+  assert.equal(operatorSummary().learnedStrategy, null);
+  // Restoring auto returns to the latest detected operator (Irancell)
+  setManualOperator("auto");
+  assert.equal(isManualOperator(), false);
+  assert.equal(activeNetworkKey(), "op:irancell");
 } finally {
   resetNetProfiles();
   setNetProfilePath(null);
   rmSync(dir, { recursive: true, force: true });
 }
 
-console.log("ok - per-operator learning profiles, Domain Fronting rotation, and speed/stability scoring");
+console.log("ok - per-operator learning profiles, manual override/reset, Domain Fronting rotation, and smart server scoring");

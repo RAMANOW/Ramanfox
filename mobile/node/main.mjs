@@ -38,6 +38,10 @@ const ACTIONS = new Set([
   "trustCa", "untrustCa", "dismissTrust",
   "disguise", // the phone's own: Look like a calculator
   "leakTest", // Raman Fox 2.2.0: the phone's own, Home → Leak test (leakTest() below)
+  // Raman Fox Anti-DPI, Operator Profile, Failover, Stability & Diagnostics controls
+  "setAntiDpiMode", "setFragmentStrategy", "setOperator", "resetOperatorProfile",
+  "setAutoFailover", "setFailoverOrder", "setKillSwitch", "setAutoReconnect",
+  "setPostConnectCheck", "runNetworkCheck", "runDpiTest", "copyDiagnostics",
 ]);
 
 const app = new net.Socket({ fd: Number(process.argv[2]), readable: true, writable: true });
@@ -76,7 +80,7 @@ function globalSession({ proxyPort, proxyLogin }) {
     await ask("vpnAllow"); // Android's question, the first time: answered however it ends (Phone.kt vpnAllow)
     // given up on, the controller's stop (vpnStop) keeps it from coming up after (FoxholeService tunnelOn)
     // Raman Fox: the tunnel signs in to the proxy with its login (controller.js INTERNAL_LOGIN), which no other app has
-    await ask("vpnStart", { port: proxyPort, ...(proxyLogin && { user: proxyLogin.username, pass: proxyLogin.password }), ...JSON.parse(apps) }, VPN_MS);
+    await ask("vpnStart", { port: proxyPort, killSwitch: controller.state().settings.killSwitch !== false, ...(proxyLogin && { user: proxyLogin.username, pass: proxyLogin.password }), ...JSON.parse(apps) }, VPN_MS);
   };
   const session = {
     async start() {
@@ -156,6 +160,7 @@ const controller = new Controller({
     globalSession,
     apps: () => ask("apps"), // split tunneling's: [{ id: its package, name }] (Phone.kt)
     network: () => ask("network").catch(() => null),
+    carrier: () => ask("carrier").catch(() => null),
     // Settings → On this network (controller.js #joined): paused there as the notification's Pause does, so Foxhole
     // keeps running to see the phone leave it
     netPaused: () => !!paused?.net,

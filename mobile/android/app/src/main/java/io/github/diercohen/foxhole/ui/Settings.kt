@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -145,6 +146,12 @@ fun ColumnScope.Settings(s: State, nav: Nav) {
       )
     }
     s.motion?.let { m -> Group(i++, key) { ReduceMotion(m) } }
+    Group(i++, key) { AntiDpiSection(s) }
+    Group(i++, key) { OperatorSection(s) }
+    Group(i++, key) { FailoverSection(s) }
+    Group(i++, key) { StabilitySection(s) }
+    Group(i++, key) { PostConnectSection(s) }
+    Group(i++, key) { DiagnosticsSection(s) }
     if (SHOW_NET && !tv) Group(i++, key) { Net(s) }
     val share = s.settings.share
     Group(i++, key, line = false, bottom = 0.dp) { AppsProxy(s) } // Raman Fox: off by default
@@ -202,6 +209,277 @@ fun SwitchLine(label: @Composable () -> Unit, hint: String, on: Boolean, name: S
       Hint(hint)
     }
     Switch(on, name, onClick = onClick)
+  }
+}
+
+/** A selectable chip matching ChipBtn's pill styling, tinted with the active phase accent when selected. */
+@Composable
+private fun ChoiceChip(text: String, picked: Boolean, onClick: () -> Unit) {
+  val p = LocalPalette.current
+  val shape = RoundedCornerShape(999.dp)
+  Row(
+    Modifier.height(30.dp).tap(999.dp, pressed = 0.97f, label = text, onClick = onClick)
+      .background(if (picked) mix(p.a1, 0.22f) else Color.White.copy(alpha = 0.05f), shape)
+      .insetShadow(shape, 0.dp, 0.dp, 1.dp, if (picked) mix(p.a1, 0.55f) else p.line)
+      .padding(horizontal = 12.dp),
+    verticalAlignment = Alignment.CenterVertically,
+  ) {
+    CssText(text, style = baseText().css(12f, if (picked) 700 else 600, if (picked) p.ink else p.ink2, lineHeight = 1.2f), maxLines = 1)
+  }
+}
+
+/** A subtle status card inside Settings for network check and live DPI diagnostic results. */
+@Composable
+private fun InfoBox(toneColor: Color, content: @Composable ColumnScope.() -> Unit) {
+  val shape = RoundedCornerShape(14.dp)
+  Column(
+    Modifier.fillMaxWidth()
+      .background(Color.White.copy(alpha = 0.04f), shape)
+      .insetShadow(shape, 0.dp, 0.dp, 1.dp, toneColor.copy(alpha = 0.35f))
+      .padding(horizontal = 12.dp, vertical = 10.dp),
+    verticalArrangement = Arrangement.spacedBy(4.dp),
+    content = content,
+  )
+}
+
+private val ANTI_DPI_MODES = listOf("auto", "standard", "strong", "off")
+private val FRAG_STRATEGIES = listOf("auto", "tlshello", "tlshello-sni-split", "tlshello-ch-split", "tlshello-stealth", "tcp")
+private val OPERATOR_CHOICES = listOf("auto", "irancell", "mci", "rightel", "shatel", "tci", "mobinnet")
+private val FAILOVER_ORDERS = listOf("direct-relay-fronting", "direct-fronting-relay", "relay-fronting-direct")
+
+private fun strategyLabel(id: String?, w: Words): String = when (id) {
+  "auto", null -> w.t("Auto")
+  "tlshello" -> w.t("TLS Hello")
+  "tlshello-micro" -> w.t("TLS Micro")
+  "tlshello-sni-split" -> w.t("SNI Split")
+  "tlshello-ch-split" -> w.t("Header Split")
+  "tlshello-stealth" -> w.t("Stealth")
+  "tcp", "tcp-micro" -> w.t("TCP Split")
+  "relay-fronting" -> w.t("Relay + Fronting")
+  "off" -> w.t("Off")
+  else -> id
+}
+
+private fun operatorChoiceLabel(id: String, w: Words): String = when (id) {
+  "auto" -> w.t("Auto")
+  "irancell" -> w.t("Irancell")
+  "mci" -> w.t("Hamrah-e Aval")
+  "rightel" -> w.t("Rightel")
+  "shatel" -> w.t("Shatel")
+  "tci" -> w.t("Mokhaberat")
+  "mobinnet" -> w.t("Mobinnet")
+  else -> id
+}
+
+/** Anti-DPI mode (Auto / Standard / Strong / Off) and fragmentation strategy picker. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ColumnScope.AntiDpiSection(s: State) {
+  val w = LocalWords.current
+  val mode = s.settings.antiDpiMode
+  val strategy = s.settings.fragmentStrategy
+  IconLabel(R.drawable.ic_shield, w.t("Anti-DPI & Fragmentation"))
+  val hint = when (mode) {
+    "off" -> w.t("Off: TLS handshakes are sent without fragmentation.")
+    "standard" -> w.t("Standard: splits TLS ClientHello and SNI for fast, reliable bypass.")
+    "strong" -> w.t("Strong: micro-splits SNI with wide randomized timing jitter against stateful DPI.")
+    else -> w.t("Auto: learns and escalates the best fragmentation strategy for each network.")
+  }
+  Hint(hint)
+  Seg(
+    listOf(null to w.t("Auto"), null to w.t("Standard"), null to w.t("Strong"), null to w.t("Off")),
+    ANTI_DPI_MODES.indexOf(mode).coerceAtLeast(0),
+    { Client.fire("setAntiDpiMode", ANTI_DPI_MODES[it]) },
+    padX = 12.dp, padY = 7.dp, size = 12f, fill = true,
+  )
+  if (mode != "off") {
+    Key(w.t("Fragmentation strategy"), Modifier.padding(top = 4.dp))
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+      for (id in FRAG_STRATEGIES) {
+        ChoiceChip(strategyLabel(id, w), picked = strategy == id) { Client.fire("setFragmentStrategy", id) }
+      }
+    }
+  }
+}
+
+/** Per-operator Anti-DPI profile: shows active operator, learned method & fronting host, manual selection and reset. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ColumnScope.OperatorSection(s: State) {
+  val w = LocalWords.current
+  val op = s.operator
+  val picked = s.settings.operatorOverride
+  IconLabel(R.drawable.ic_wifi, w.t("Operator profile"))
+  val opName = op?.label ?: w.t("Default")
+  val learned = op?.learnedStrategy?.let { strategyLabel(it, w) } ?: w.t("Learning automatically")
+  val front = op?.learnedFront?.let { " · Fronting: $it" } ?: ""
+  Hint(w.t("Current network: {} · Learned method: {}{}", esc(opName), esc(learned), esc(front)))
+  FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    for (id in OPERATOR_CHOICES) {
+      ChoiceChip(operatorChoiceLabel(id, w), picked = picked == id) { Client.fire("setOperator", id) }
+    }
+  }
+  RowBtns {
+    Btn(w.t("Reset profile"), icon = R.drawable.ic_refresh) { Client.fire("resetOperatorProfile") }
+  }
+}
+
+/** Auto-failover toggle and preferred route order (Direct, Relay, Domain Fronting). */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ColumnScope.FailoverSection(s: State) {
+  val w = LocalWords.current
+  val on = s.settings.autoFailover
+  val order = s.settings.failoverOrder
+  SwitchLine(
+    { IconLabel(R.drawable.ic_relay, w.t("Auto-failover")) },
+    w.t("Automatically switch to Relay and Domain Fronting if direct VPN servers are blocked."),
+    on,
+    w.t("Auto-failover"),
+  ) { Client.fire("setAutoFailover", !on) }
+  Key(w.t("Route order"), Modifier.padding(top = 2.dp))
+  val labels = mapOf(
+    "direct-relay-fronting" to w.t("Direct → Relay → Fronting"),
+    "direct-fronting-relay" to w.t("Direct → Fronting → Relay"),
+    "relay-fronting-direct" to w.t("Relay → Fronting → Direct"),
+  )
+  FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    for (id in FAILOVER_ORDERS) {
+      ChoiceChip(labels.getValue(id), picked = order == id) { Client.fire("setFailoverOrder", id) }
+    }
+  }
+}
+
+/** Connection stability switches: Kill Switch and Auto-reconnect. */
+@Composable
+private fun ColumnScope.StabilitySection(s: State) {
+  val w = LocalWords.current
+  val ks = s.settings.killSwitch
+  val ar = s.settings.autoReconnect
+  SwitchLine(
+    { IconLabel(R.drawable.ic_lock, w.t("Kill Switch")) },
+    w.t("Keep the VPN tunnel locked during switches so traffic never leaks unprotected."),
+    ks,
+    w.t("Kill Switch"),
+  ) { Client.fire("setKillSwitch", !ks) }
+  SwitchLine(
+    { IconLabel(R.drawable.ic_bolt, w.t("Auto-reconnect")) },
+    w.t("Verify and reconnect automatically when your connection drops or the network changes."),
+    ar,
+    w.t("Auto-reconnect"),
+  ) { Client.fire("setAutoReconnect", !ar) }
+}
+
+/** Automatic post-connect network check toggle, manual trigger button, and last check report. */
+@Composable
+private fun ColumnScope.PostConnectSection(s: State) {
+  val w = LocalWords.current
+  val p = LocalPalette.current
+  val on = s.settings.postConnectCheck
+  val nc = s.netCheck
+  val running = nc?.running == true
+  SwitchLine(
+    { IconLabel(R.drawable.ic_check, w.t("Post-connect network check")) },
+    w.t("Check open sites, filtering status, and IP/DNS leaks right after connecting."),
+    on,
+    w.t("Post-connect network check"),
+  ) { Client.fire("setPostConnectCheck", !on) }
+  RowBtns {
+    Btn(
+      if (running) w.t("Checking network…") else w.t("Run network check"),
+      icon = R.drawable.ic_refresh,
+      enabled = !running && s.active != null,
+    ) { Client.fire("runNetworkCheck") }
+  }
+  val r = nc?.report
+  if (r != null) {
+    val tone = when (r.status) {
+      "ok" -> MintText
+      "degraded" -> p.amber
+      else -> BlockedText
+    }
+    val statusText = when (r.status) {
+      "ok" -> w.t("Network OK")
+      "degraded" -> w.t("Route degraded")
+      "leak" -> w.t("Leak detected")
+      else -> w.t("Route blocked")
+    }
+    val leakText = when (r.leakStatus) {
+      "clean" -> w.t("No IP/DNS leak")
+      "leak" -> w.t("Leak detected")
+      else -> w.t("Leak check unavailable")
+    }
+    InfoBox(tone) {
+      CssText("$statusText · ${w.t("{}/{} sites open", r.ok, r.total)}", style = baseText().css(13f, 680, tone))
+      val metrics = buildList {
+        if (r.avgMs > 0) add(w.t("{} ms", r.avgMs))
+        if (r.speedKbps > 0) add("${r.speedKbps} KB/s")
+        add(leakText)
+      }.joinToString(" · ")
+      CssText(metrics, style = baseText().css(12f, 400, p.ink2))
+      CssText(w.t("Active Anti-DPI: {}", strategyLabel(r.dpiStrategy, w)), style = baseText().css(11.5f, 400, p.ink3))
+    }
+  } else if (s.active == null) {
+    Hint(w.t("Connect to run a network check."))
+  }
+}
+
+/** Dedicated Diagnostics section: Live DPI test (with ECH & Iran DNS poisoning check) and shareable sanitized report. */
+@Composable
+private fun ColumnScope.DiagnosticsSection(s: State) {
+  val w = LocalWords.current
+  val p = LocalPalette.current
+  val dt = s.dpiTest
+  val running = dt?.running == true
+  var copied by remember { mutableStateOf(false) }
+  IconLabel(R.drawable.ic_bug, w.t("DPI test & diagnostics"))
+  Hint(w.t("Test live SNI filtering, ECH, and DNS poisoning on your current network, or copy a private report without tokens."))
+  RowBtns {
+    Btn(
+      if (running) w.t("Testing DPI…") else w.t("Run live DPI test"),
+      icon = R.drawable.ic_play,
+      enabled = !running,
+    ) { Client.fire("runDpiTest") }
+    Btn(
+      if (copied) w.t("Report copied") else w.t("Copy diagnostic report"),
+      icon = if (copied) R.drawable.ic_check else R.drawable.ic_copy,
+      done = copied,
+    ) {
+      Client.scope.launchCatching {
+        if (Client.act("copyDiagnostics") == true) {
+          copied = true
+          delay(1800)
+          copied = false
+        }
+      }
+    }
+  }
+  val r = dt?.report
+  if (r != null) {
+    val tone = when (r.verdict) {
+      "clean" -> MintText
+      "sni-dpi" -> p.amber
+      else -> BlockedText
+    }
+    val verdictText = when (r.verdict) {
+      "clean" -> w.t("No SNI DPI detected")
+      "sni-dpi" -> w.t("SNI DPI detected")
+      else -> w.t("Direct connection blocked")
+    }
+    InfoBox(tone) {
+      CssText("$verdictText · ${w.t("Recommended: {}", strategyLabel(r.recommended, w))}", style = baseText().css(13f, 680, tone))
+      val echText = if (r.echAvailable) w.t("ECH available") else w.t("ECH unavailable")
+      val dnsText = if (r.dnsPoisoned) w.t("DNS poisoning detected") else w.t("DNS clean")
+      CssText("$echText · $dnsText", style = baseText().css(12f, 400, p.ink2))
+      if (r.results.isNotEmpty()) {
+        val summary = r.results.joinToString(" · ") { row ->
+          val mark = if (row.ok) "✓" else "✕"
+          val time = if (row.ok) " ${row.ms}ms" else ""
+          "${strategyLabel(row.strategy, w)} $mark$time"
+        }
+        CssText(summary, style = baseText().css(11.5f, 400, p.ink3))
+      }
+    }
   }
 }
 

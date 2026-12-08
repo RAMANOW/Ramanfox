@@ -135,6 +135,8 @@ assert.equal(check.answers(server("us2")), true);
 assert.equal(check.answers(server("xx")), undefined);
 assert.equal(check.best(LIST)?.code, "NL", "the quickest that answers");
 assert.equal(check.best(LIST, LIST[0])?.code, "US", "other than the one asked about");
+assert.ok(check.scoreOf(LIST[0]) > check.scoreOf(LIST[2]), "faster NL has higher 1-100 smart score than slower US");
+assert.equal(check.scoreOf(LIST[1]), null, "blocked location has no score");
 assert.match(logLines.at(-1), /servers: 2 of 3 locations answer on this network \(NL US\); it blocks the rest$/);
 const told = logLines.length;
 
