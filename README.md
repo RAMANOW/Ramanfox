@@ -4,18 +4,20 @@
 
 <p align="center"><strong>VPN رایگان فایرفاکس برای کل گوشی و تلویزیون اندروید</strong></p>
 
+<p align="center">Raman Fox is a free, open-source Android VPN client that brings Firefox IP Protection to your whole phone and Android TV.<br>It includes anti-DPI, a leak test and split tunneling, with Persian, Sorani Kurdish, English and Russian interfaces.</p>
+
 <div dir="rtl" align="right">
 
 ## دانلود
 
-آخرین نسخه، ۲٫۲٫۰ است.
+آخرین نسخه، ۲٫۳٫۰ است.
 
-- [دانلود مستقیم فایل نصب (APK)](https://github.com/RAMANOW/Ramanfox/releases/download/v2.2.0/raman-fox-2.2.0.apk)
+- [دانلود مستقیم فایل نصب (APK)](https://github.com/RAMANOW/Ramanfox/releases/download/v2.3.0/raman-fox-2.3.0.apk)
 - [همهٔ نسخه‌ها و تغییرات هر نسخه](https://github.com/RAMANOW/Ramanfox/releases)
 
 برای اطمینان از سالم و اصل بودن فایل، اثر انگشت آن را پس از دانلود با این مقدار مقایسه کنید:
 
-`SHA-256: 364d7fe1b0e04632c391751da6d05d25360b0389d6ec941e88ff6d2adb21f46d`
+`SHA-256: d735d8341c394a15c46695eba088234ff87c44e66864b54051a9ea2da1dd42f2`
 
 ## این برنامه چیست؟
 
