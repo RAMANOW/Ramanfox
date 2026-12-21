@@ -1,8 +1,8 @@
 {
   "name": "ramanfox-desktop",
-  "productName": "Foxhole",
+  "productName": "RamanFox",
   "version": "2.4.2",
-  "description": "Foxhole VPN's desktop app: Firefox's free VPN for your whole system (unofficial)",
+  "description": "RamanFox desktop app: Firefox's free VPN for your whole system (unofficial)",
   "homepage": "https://github.com/RAMANOW/Ramanfox#readme",
   "author": "Dier Cohen",
   "license": "MIT",
@@ -21,8 +21,8 @@
     "electron-builder": "26.17.0"
   },
   "build": {
-    "appId": "io.github.diercohen.foxhole",
-    "productName": "Foxhole",
+    "appId": "com.ramanow.ramanfox",
+    "productName": "RamanFox",
     "asar": false,
     "directories": {
       "output": "release"
@@ -64,7 +64,7 @@
       "identity": "-",
       "hardenedRuntime": false,
       "extendInfo": {
-        "NSCameraUsageDescription": "Foxhole scans another device's QR code with the camera, to sign it in."
+        "NSCameraUsageDescription": "RamanFox scans another device's QR code with the camera, to sign it in."
       },
       "artifactName": "${productName}-${version}-${arch}.${ext}"
     },
@@ -81,7 +81,7 @@
       ]
     },
     "deb": {
-      "artifactName": "foxhole-desktop_${version}_amd64.${ext}"
+      "artifactName": "ramanfox-desktop_${version}_amd64.${ext}"
     },
     "linux": {
       "target": [
