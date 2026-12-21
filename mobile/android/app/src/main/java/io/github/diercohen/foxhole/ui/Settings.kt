@@ -1,10 +1,19 @@
 package io.github.diercohen.foxhole.ui
 
+import android.Manifest
+import android.content.pm.PackageManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.core.content.ContextCompat
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.keyframes
 import androidx.compose.animation.core.tween
@@ -159,7 +168,9 @@ fun ColumnScope.Settings(s: State, nav: Nav) {
     CollapsibleGroup(i++, key, R.drawable.ic_sliders, w.t("Appearance & Theme"), defaultOpen = false) { AppearanceSection(s) }
     CollapsibleGroup(i++, key, R.drawable.ic_shield, w.t("Anti-DPI & Fragmentation"), defaultOpen = true) { AntiDpiSection(s) }
     CollapsibleGroup(i++, key, R.drawable.ic_wifi, w.t("Operator profile"), defaultOpen = false) { OperatorSection(s) }
-    CollapsibleGroup(i++, key, R.drawable.ic_relay, w.t("Failover & Stability"), defaultOpen = false) {
+    CollapsibleGroup(i++, key, R.drawable.ic_relay, w.t("Outbound"), defaultOpen = false) { OutboundSection(s) }
+    CollapsibleGroup(i++, key, R.drawable.ic_bolt, w.t("Speed test"), defaultOpen = false) { SpeedTestSection(s) }
+    CollapsibleGroup(i++, key, R.drawable.ic_lock, w.t("Failover & Stability"), defaultOpen = false) {
       FailoverSection(s)
       StabilitySection(s)
     }
@@ -172,8 +183,8 @@ fun ColumnScope.Settings(s: State, nav: Nav) {
     val share = s.settings.share
     Group(i++, key, line = false, bottom = 0.dp) { AppsProxy(s) } // Raman Fox: off by default
     Group(i++, key, line = false, bottom = 0.dp) { Share(s) }
-    if (share || s.settings.appsProxy) Group(i++, key, line = !share, bottom = if (share) 0.dp else 18.dp) { Port(d) }
-    if (share) Group(i++, key) { Login(d) }
+    if (share || s.settings.appsProxy) Group(i++, key, line = false, bottom = 0.dp) { Port(d) }
+    if (share || s.settings.appsProxy) Group(i++, key) { Login(d) }
     if (!tv) Group(i++, key) { Disguise(s, d) }
     RelayZone(Modifier.groupRise(i++, key)) {
       Group(0, key, line = false, rise = false) { RelayForm(s, nav, d) }
@@ -378,6 +389,190 @@ private fun ColumnScope.LiveLogViewer() {
       Client.scope.launchCatching {
         Client.act("clearLogs")
         lines = emptyList()
+      }
+    }
+  }
+}
+
+private val OUTBOUND_MODES = listOf("mozilla", "shadowsocks", "chain")
+
+/** Task 2: Outbound mode selector (Mozilla / Shadowsocks / Chain), ss:// import (paste & QR), and per-hop exit IP test. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ColumnScope.OutboundSection(s: State) {
+  val w = LocalWords.current
+  val p = LocalPalette.current
+  val tv = LocalTv.current
+  val ctx = LocalContext.current
+  val mode = s.settings.outboundMode
+  val ss = s.settings.shadowsocks
+  var ssInput by remember { mutableStateOf("") }
+  var scanning by remember { mutableStateOf(false) }
+  var qrErr by remember { mutableStateOf<String?>(null) }
+  val askCam = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
+    if (ok) scanning = true else qrErr = w.t("Camera permission denied. Paste the ss:// link instead.")
+  }
+
+  val modeLabels = mapOf(
+    "mozilla" to w.t("Mozilla only"),
+    "shadowsocks" to w.t("Shadowsocks only"),
+    "chain" to w.t("Chain (SS → Mozilla)"),
+  )
+  Key(w.t("Outbound mode"))
+  FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    for (id in OUTBOUND_MODES) {
+      ChoiceChip(modeLabels.getValue(id), picked = mode == id) { Client.fire("setOutboundMode", id) }
+    }
+  }
+  val modeHint = when (mode) {
+    "shadowsocks" -> w.t("Traffic exits directly via your Shadowsocks server. Mozilla VPN is not used.")
+    "chain" -> w.t("Connects to your Shadowsocks server first, then tunnels to Mozilla VPN. Censor sees only Shadowsocks; final exit IP is Mozilla.")
+    else -> w.t("Default: traffic exits via Mozilla/Firefox VPN servers.")
+  }
+  Hint(modeHint)
+  InfoBox(p.amber) {
+    CssText(
+      w.t("Privacy note: the Shadowsocks server operator can see which sites you connect to. Use your own server or a trusted provider."),
+      style = baseText().css(12f, 500, p.ink2),
+    )
+  }
+
+  if (ss != null) {
+    val tag = ss.name?.takeIf { it.isNotBlank() }?.let { "$it · " } ?: ""
+    InfoBox(MintText) {
+      CssText("$tag${ss.host}:${ss.port} (${ss.method})", style = baseText().css(12.5f, 650, MintText))
+    }
+  } else {
+    Hint(w.t("No Shadowsocks server configured yet."))
+  }
+
+  if (!tv) {
+    TextBox(ssInput, { ssInput = it; qrErr = null }, w.t("Paste ss:// link"), latin = true)
+    RowBtns {
+      Btn(w.t("Import ss://"), icon = R.drawable.ic_plus, primary = true) {
+        val text = ssInput
+        Client.scope.launchCatching {
+          if (Client.act("importShadowsocks", text) == true) ssInput = ""
+        }
+      }
+      if (!scanning) {
+        Btn(w.t("Scan QR"), icon = R.drawable.ic_camera) {
+          if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) scanning = true
+          else askCam.launch(Manifest.permission.CAMERA)
+        }
+      } else {
+        Btn(w.t("Stop camera"), icon = R.drawable.ic_close) { scanning = false }
+      }
+      if (ss != null) {
+        Btn(w.t("Remove"), icon = R.drawable.ic_logout) { Client.fire("clearShadowsocks") }
+      }
+    }
+    if (scanning) {
+      Scanner { read ->
+        scanning = false
+        ssInput = read
+        Client.fire("importShadowsocks", read)
+      }
+    }
+    qrErr?.let { Hint(esc(it)) }
+  }
+
+  val ot = s.outboundTest
+  val testing = ot?.running == true
+  RowBtns {
+    Btn(if (testing) w.t("Testing outbound…") else w.t("Test outbound"), icon = R.drawable.ic_plug, enabled = !testing) {
+      Client.fire("testOutbound", mode)
+    }
+  }
+  val res = ot?.result
+  if (res != null && res.hops.isNotEmpty()) {
+    val tone = if (res.ok) MintText else p.amber
+    InfoBox(tone) {
+      for (h in res.hops) {
+        val hopLabel = when (h.hop) {
+          "shadowsocks" -> w.t("Hop 1 (Shadowsocks)")
+          "chain" -> w.t("Hop 2 (Chain → Mozilla)")
+          else -> w.t("Mozilla exit")
+        }
+        val detail = if (h.ok) "${h.ip ?: "?"} (${h.country ?: "??"}) · ${h.ms} ms" else (h.error ?: w.t("Failed"))
+        CssText("$hopLabel: $detail", style = baseText().css(12f, 600, if (h.ok) MintText else BlockedText))
+      }
+    }
+  }
+}
+
+/** Task 3: Dedicated capped in-tunnel speed test (ping, jitter, download, upload, data used, local history). */
+@Composable
+private fun ColumnScope.SpeedTestSection(s: State) {
+  val w = LocalWords.current
+  val p = LocalPalette.current
+  val st = s.speedTest
+  val running = st?.running == true
+  val connected = s.active != null
+  Hint(w.t("Measures real ping, jitter, download, and upload strictly inside the active VPN tunnel (capped at ~5.5 MB so it will not burn quota)."))
+  RowBtns {
+    if (running) {
+      Btn(w.t("Cancel"), icon = R.drawable.ic_close) { Client.fire("cancelSpeedTest") }
+    } else {
+      Btn(w.t("Run speed test"), icon = R.drawable.ic_play, primary = true, enabled = connected) { Client.fire("runSpeedTest") }
+    }
+    if (st != null && st.history.isNotEmpty() && !running) {
+      Btn(w.t("Clear history"), icon = R.drawable.ic_refresh) { Client.fire("clearSpeedHistory") }
+    }
+  }
+  if (!connected && !running) {
+    Hint(w.t("Connect to VPN first to test tunnel speed."))
+  }
+  if (running && st?.progress != null) {
+    val pr = st.progress
+    val phaseText = when (pr.phase) {
+      "ping" -> w.t("Measuring ping & jitter…")
+      "download" -> w.t("Testing download…")
+      "upload" -> w.t("Testing upload…")
+      else -> w.t("Finishing…")
+    }
+    InfoBox(p.amber) {
+      CssText("$phaseText (${pr.progress}%)", style = baseText().css(12.5f, 680, p.amber))
+      val mb = "%.2f MB".format(pr.bytesUsed / 1_000_000.0)
+      val liveLine = buildList {
+        pr.pingMs?.let { add("Ping ${it}ms") }
+        pr.jitterMs?.let { add("Jitter ${it}ms") }
+        pr.downMbps?.let { add("↓ ${"%.1f".format(it)} Mbps") }
+        pr.upMbps?.let { add("↑ ${"%.1f".format(it)} Mbps") }
+        add(mb)
+      }.joinToString(" · ")
+      CssText(liveLine, style = baseText().css(11.5f, 500, p.ink2))
+    }
+  }
+  st?.error?.let { err ->
+    InfoBox(BlockedText) { CssText(err, style = baseText().css(12f, 500, BlockedText)) }
+  }
+  val fmt = remember { SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US) }
+  val latest = st?.history?.firstOrNull()
+  if (latest != null && !running) {
+    InfoBox(MintText) {
+      CssText(
+        "↓ ${"%.2f".format(latest.downMbps)} Mbps · ↑ ${"%.2f".format(latest.upMbps)} Mbps",
+        style = baseText().css(14f, 750, MintText),
+      )
+      CssText(
+        "Ping ${latest.pingMs} ms · Jitter ${latest.jitterMs} ms · ${"%.2f".format(latest.bytesUsed / 1_000_000.0)} MB",
+        style = baseText().css(12f, 500, p.ink2),
+      )
+      CssText(
+        "${fmt.format(Date(latest.at))} · ${latest.location} (${latest.outboundMode})",
+        style = baseText().css(11f, 400, p.ink3),
+      )
+    }
+  }
+  if (st != null && st.history.size > 1) {
+    Key(w.t("Recent tests"), Modifier.padding(top = 4.dp))
+    InfoBox(p.ink3) {
+      for (h in st.history.drop(1).take(5)) {
+        CssText(
+          "${fmt.format(Date(h.at))} · ↓${"%.1f".format(h.downMbps)} ↑${"%.1f".format(h.upMbps)} Mbps · ${h.pingMs}ms (${h.location})",
+          style = baseText().css(11f, 400, p.ink2),
+        )
       }
     }
   }
@@ -893,6 +1088,10 @@ private fun ColumnScope.Login(d: SettingsDraft) {
       end = { Mini(if (d.reveal) R.drawable.ic_eye_off else R.drawable.ic_eye, w.t("Show")) { d.reveal = !d.reveal } },
     )
     Btn(if (saved) w.t("{}Saved", "") else w.t("Save"), done = saved) { save() }
+  }
+  RowBtns {
+    Btn(w.t("Copy credentials"), icon = R.drawable.ic_copy) { Client.fire("copyProxyLogin") }
+    Btn(w.t("Regenerate"), icon = R.drawable.ic_refresh) { Client.fire("regenerateProxyLogin") }
   }
   Hint(page("Asked from other devices when sharing is on; apps on this computer don't need it. Empty means no login."))
 }

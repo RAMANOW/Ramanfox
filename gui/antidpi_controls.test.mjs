@@ -144,6 +144,33 @@ try {
   assert.equal(c.state().settings.fragmentStrategy, "tlshello-stealth-padded");
   assert.equal(c.clearLogs(), true);
 
+  // Task 1: enabling share auto-generates strong credentials; clearing creds while shared is refused; regenerate & copy work
+  assert.equal(await c.setShare(true), true);
+  assert.ok(c.state().settings.username.startsWith("rf-"), "share=true auto-generates username");
+  assert.ok(c.state().settings.password.length >= 20, "share=true auto-generates password");
+  const firstPass = c.state().settings.password;
+  assert.equal(await c.setLogin("", ""), undefined, "cannot clear credentials while sharing is enabled");
+  assert.equal(await c.regenerateProxyLogin(), true);
+  assert.notEqual(c.state().settings.password, firstPass, "regenerate produces new password");
+  assert.equal(c.copyProxyLogin(), true);
+  assert.equal(await c.setShare(false), true);
+
+  // Task 2: Shadowsocks ss:// import, mode switching, password masked in state(), clear resets to mozilla
+  assert.equal(await c.setOutboundMode("shadowsocks"), false, "cannot select shadowsocks without server");
+  const ssLink = `ss://${Buffer.from("aes-256-gcm:super-secret-pass").toString("base64")}@ss.example.com:8388#MySS`;
+  assert.equal(await c.importShadowsocks(ssLink), true);
+  assert.equal(c.state().settings.shadowsocks.host, "ss.example.com");
+  assert.equal("password" in c.state().settings.shadowsocks, false, "Shadowsocks password never exposed in state()");
+  assert.equal(await c.setOutboundMode("chain"), true);
+  assert.equal(c.state().settings.outboundMode, "chain");
+  assert.equal(await c.clearShadowsocks(), true);
+  assert.equal(c.state().settings.shadowsocks, null);
+  assert.equal(c.state().settings.outboundMode, undefined);
+
+  // Task 3: speedTest never runs when disconnected; clearSpeedHistory works
+  assert.equal(await c.runSpeedTest(), null, "speed test refuses to run outside the tunnel when disconnected");
+  assert.equal(c.clearSpeedHistory(), true);
+
   // Kurdish Sorani (ckb.js) covers every new Settings control key
   const ckb = globalThis.CKB;
   for (const key of [

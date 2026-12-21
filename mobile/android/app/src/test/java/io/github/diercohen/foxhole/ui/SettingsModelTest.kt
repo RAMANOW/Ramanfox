@@ -208,4 +208,43 @@ class SettingsModelTest {
     assertEquals(142, s.ping?.ms)
     assertTrue(s.ping?.ok == true)
   }
+
+  @Test
+  fun parsesV250OutboundShadowsocksAndSpeedTest() {
+    val json = """
+      {
+        "version": "2.5.0",
+        "settings": {
+          "share": true, "port": 1080, "username": "rf-12345678", "password": "strong-password-here",
+          "outboundMode": "chain",
+          "shadowsocks": { "host": "ss.example.com", "port": 8388, "method": "2022-blake3-aes-256-gcm", "name": "MySS", "set": true }
+        },
+        "outboundTest": {
+          "running": false,
+          "result": {
+            "mode": "chain", "ok": true, "at": 1750000000000,
+            "hops": [
+              { "hop": "shadowsocks", "ok": true, "ip": "1.2.3.4", "country": "DE", "ms": 85 },
+              { "hop": "chain", "ok": true, "ip": "5.6.7.8", "country": "US", "ms": 190 }
+            ]
+          }
+        },
+        "speedTest": {
+          "running": false,
+          "history": [
+            { "id": "t1", "at": 1750000000000, "pingMs": 110, "jitterMs": 12, "downMbps": 42.5, "upMbps": 18.2, "bytesUsed": 5500000, "location": "US", "outboundMode": "chain" }
+          ]
+        }
+      }
+    """.trimIndent()
+    val s = State.parse(org.json.JSONObject(json))
+    assertEquals("chain", s.settings.outboundMode)
+    assertEquals("ss.example.com", s.settings.shadowsocks?.host)
+    assertEquals("2022-blake3-aes-256-gcm", s.settings.shadowsocks?.method)
+    assertEquals(2, s.outboundTest?.result?.hops?.size)
+    assertEquals("US", s.outboundTest?.result?.hops?.get(1)?.country)
+    assertEquals(1, s.speedTest?.history?.size)
+    assertEquals(110, s.speedTest?.history?.get(0)?.pingMs)
+    assertEquals(5500000L, s.speedTest?.history?.get(0)?.bytesUsed)
+  }
 }

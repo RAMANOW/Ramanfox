@@ -370,7 +370,7 @@ private fun NetLine(icon: Int, html: String, relay: Boolean, warn: Boolean, onTa
  * goes to `onRead`.
  */
 @Composable
-private fun Scanner(onRead: (String) -> Unit) {
+fun Scanner(onRead: (String) -> Unit) {
   val ctx = LocalContext.current
   val owner = LocalActivity.current as? LifecycleOwner ?: return
   val read by rememberUpdatedState(onRead)

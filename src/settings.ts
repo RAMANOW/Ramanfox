@@ -1,5 +1,6 @@
 // User settings, edited in the TUI's Settings popup and kept between runs.
 // Command-line flags (--host, --port) still win for the run they're given on.
+import { randomBytes } from "node:crypto";
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { userHome } from "./profile.js";
@@ -45,6 +46,18 @@ export interface Settings {
   customFragInterval?: string; // optional manual TLS fragment delay range "min-max" ms (e.g. "5-15")
   showSpeedBar?: false; // live speed & traffic bar on Home screen; on, no key
   autoCleanIp?: true; // auto-scan Clean IPs when switching operator/network; off, no key
+  outboundMode?: Exclude<OutboundMode, "mozilla">; // "shadowsocks" | "chain"; "mozilla" (default) omitted
+  shadowsocks?: ShadowsocksConfig; // on-device Shadowsocks server config (never logged or sent elsewhere)
+}
+
+export type OutboundMode = "mozilla" | "shadowsocks" | "chain";
+
+export interface ShadowsocksConfig {
+  host: string;
+  port: number;
+  method: string;
+  password: string;
+  name?: string;
 }
 
 export type ThemeId = "classic" | "amoled" | "ocean" | "purple";
@@ -186,6 +199,58 @@ export function parseSettings(json: string): Settings {
     ...(normalizeRange(o.customFragInterval, 0, 500) ? { customFragInterval: normalizeRange(o.customFragInterval, 0, 500) } : {}),
     ...(o.showSpeedBar === false && { showSpeedBar: false as const }),
     ...(o.autoCleanIp === true && { autoCleanIp: true as const }),
+    ...(o.outboundMode === "shadowsocks" || o.outboundMode === "chain" ? { outboundMode: o.outboundMode } : {}),
+    ...(parseShadowsocks(o.shadowsocks) ? { shadowsocks: parseShadowsocks(o.shadowsocks) } : {}),
+  };
+}
+
+const SS_METHODS = new Set([
+  "aes-128-gcm",
+  "aes-256-gcm",
+  "chacha20-ietf-poly1305",
+  "2022-blake3-aes-128-gcm",
+  "2022-blake3-aes-256-gcm",
+]);
+
+function parseShadowsocks(v: unknown): ShadowsocksConfig | undefined {
+  if (!v || typeof v !== "object") return undefined;
+  const o = v as Partial<ShadowsocksConfig>;
+  if (typeof o.host !== "string" || !o.host.trim() || o.host.length > 253) return undefined;
+  if (!validPort(o.port)) return undefined;
+  if (typeof o.method !== "string" || !SS_METHODS.has(o.method)) return undefined;
+  if (typeof o.password !== "string" || !o.password || o.password.length > 512) return undefined;
+  return {
+    host: o.host.trim(),
+    port: o.port,
+    method: o.method,
+    password: o.password,
+    ...(typeof o.name === "string" && o.name.trim() ? { name: o.name.trim().slice(0, 80) } : {}),
+  };
+}
+
+/** Generates a strong random proxy username & password for LAN/app sharing (never logged). */
+export function generateProxyCredentials(): { username: string; password: string } {
+  return {
+    username: `rf-${randomBytes(4).toString("hex")}`,
+    password: randomBytes(18).toString("base64url"),
+  };
+}
+
+/**
+ * Ensures non-empty proxy credentials whenever `share` or `appsProxy` is enabled.
+ * Migrates existing users who had sharing on with empty credentials; preserves user-chosen credentials. Pure.
+ */
+export function ensureShareCredentials(s: Settings): { settings: Settings; generated: boolean } {
+  if (!s.share && !s.appsProxy) return { settings: s, generated: false };
+  if (s.username && s.password) return { settings: s, generated: false };
+  const gen = generateProxyCredentials();
+  return {
+    settings: {
+      ...s,
+      username: s.username || gen.username,
+      password: s.password || gen.password,
+    },
+    generated: true,
   };
 }
 

@@ -19,7 +19,9 @@ import { IP_HOST, TRACE_HOST } from "./netinfo.js";
 import { relayServe, fakeName, realIp, setDirectTo, setDirectDial, setAroundTun, type AroundTun } from "./relaymode.js";
 import { udpAssociate, closeUdp } from "./udp.js";
 import { passRefused, useTunnel, tunnelInUse } from "./guardian.js";
+import type { Duplex } from "node:stream";
 import { connectFragmentedTls, ensureFragmentBridge, fragmentForAttempt, fragmentOn, noteFragmentFailure, noteFragmentSuccess, type FragmentConfig } from "./fragment.js";
+import { createChainOutbound, createShadowsocksOutbound, currentOutbound } from "./outbound.js";
 
 // Throttled stderr: a browser opens many connections, so don't repeat the same
 // failure more than once every few seconds.
@@ -535,8 +537,50 @@ const ALT_TLS_PORTS: ReadonlySet<number> = new Set([8883, 5222]);
 // Sensitive AI & Meta domains that must NEVER be probed directly from a censored IP (avoids geo-flagging & Save Data stalls)
 const NO_DIRECT_PROBE = /(^|\.)(meta\.ai|muse\.ai|meta\.com|facebook\.com|fbcdn\.net|fbsbx\.com|instagram\.com|cdninstagram\.com|whatsapp\.net|whatsapp\.com|threads\.net|openai\.com|chatgpt\.com|anthropic\.com|claude\.ai)$/i;
 
-/** Opens the VPN tunnel to `target`, or null (with a warning) if it can't. */
-async function dial(conn: Connection, target: Target): Promise<tls.TLSSocket | null> {
+/** Opens Mozilla TLS + HTTP CONNECT inside an already-established `transport` (used by Chain: SS -> Mozilla). */
+function handshakeMozillaOver(transport: Duplex, server: Upstream, passToken: string, target: Target): Promise<tls.TLSSocket> {
+  return new Promise((resolve, reject) => {
+    const up = tls.connect({ socket: transport as never, servername: server.hostname, ALPNProtocols: ["http/1.1"] });
+    const onErr = (err: Error) => {
+      up.destroy();
+      reject(err);
+    };
+    up.once("error", onErr);
+    up.once("secureConnect", () => {
+      up.removeListener("error", onErr);
+      connectThrough(up, passToken, target).then(resolve, reject);
+    });
+  });
+}
+
+function attachActivityCounters(stream: Duplex): Duplex {
+  lastTunnelOkAt = Date.now();
+  stream.on("data", (d: Buffer) => {
+    lastTunnelOkAt = Date.now();
+    sessionRxBytes += d.length;
+  });
+  const origWrite = stream.write.bind(stream);
+  stream.write = ((chunk: unknown, ...rest: unknown[]) => {
+    if (typeof chunk === "string") sessionTxBytes += Buffer.byteLength(chunk);
+    else if (Buffer.isBuffer(chunk) || chunk instanceof Uint8Array) sessionTxBytes += chunk.byteLength;
+    return (origWrite as (...a: unknown[]) => boolean)(chunk, ...rest);
+  }) as typeof stream.write;
+  return stream;
+}
+
+/** Opens the active outbound tunnel (Mozilla, Shadowsocks, or Chain: SS -> Mozilla) to `target`, or null on failure (fail-closed Kill Switch). */
+async function dial(conn: Connection, target: Target): Promise<Duplex | null> {
+  const ob = currentOutbound();
+  if (ob.mode === "shadowsocks") {
+    try {
+      const s = await createShadowsocksOutbound(ob.shadowsocks).dial(target);
+      dialed(true);
+      return attachActivityCounters(s);
+    } catch (err) {
+      warn(`shadowsocks connect failed for ${target.host}:${target.port}: ${describe(err)}`);
+      return null; // Kill Switch: fail closed, never fall back to direct
+    }
+  }
   const server = conn.server;
   if (!server) return null;
   // Global mode with its bypass route gone (network change): our own upstream dial came
@@ -554,7 +598,10 @@ async function dial(conn: Connection, target: Target): Promise<tls.TLSSocket | n
       return null;
     }
     try {
-      const up = await openUpstreamWithRetry(server, pass.token, target);
+      const up =
+        ob.mode === "chain"
+          ? await createChainOutbound(ob.shadowsocks, server, (transport, t) => handshakeMozillaOver(transport, server, pass.token, t)).dial(target)
+          : await openUpstreamWithRetry(server, pass.token, target);
       dialed(true);
       return up;
     } catch (err) {
@@ -571,9 +618,33 @@ async function dial(conn: Connection, target: Target): Promise<tls.TLSSocket | n
  * A tunnel for foxhole's own calls to Mozilla (guardian.ts useTunnel), on the pass in hand: renewing the pass goes
  * through here, so it can't wait for the new one. Null in relay mode, or with no pass that's still good.
  */
-function ownTunnel(conn: Connection, target: Target): Promise<tls.TLSSocket | null> {
+function ownTunnel(conn: Connection, target: Target): Promise<Duplex | null> {
+  const ob = currentOutbound();
+  if (ob.mode === "shadowsocks") return createShadowsocksOutbound(ob.shadowsocks).dial(target).catch(() => null);
   const server = conn.server, pass = conn.passInHand;
-  return !server || conn.relay || !pass ? Promise.resolve(null) : openUpstream(server, pass.token, target);
+  if (!server || conn.relay || !pass) return Promise.resolve(null);
+  if (ob.mode === "chain") {
+    return createChainOutbound(ob.shadowsocks, server, (transport, t) => handshakeMozillaOver(transport, server, pass.token, t))
+      .dial(target)
+      .catch(() => null);
+  }
+  return openUpstream(server, pass.token, target);
+}
+
+/** Exposes direct Mozilla and Chain dialers for Settings → Outbound per-hop connection tests. */
+export async function dialOutboundHop(
+  conn: Pick<Connection, "server" | "currentPass">,
+  mode: "mozilla" | "chain",
+  target: Target,
+): Promise<Duplex> {
+  const server = conn.server;
+  if (!server) throw new Error("Not connected to a Mozilla VPN server");
+  const pass = await conn.currentPass();
+  if (mode === "chain") {
+    const ob = currentOutbound();
+    return createChainOutbound(ob.shadowsocks, server, (transport, t) => handshakeMozillaOver(transport, server, pass.token, t)).dial(target);
+  }
+  return openUpstream(server, pass.token, target);
 }
 
 /**
@@ -836,7 +907,7 @@ function dialDirect(target: Target, ms = UPSTREAM_TIMEOUT_MS): Promise<net.Socke
  * `hello` (the client's first bytes, when they were read first); null (warned) if it can't. foxhole's own hosts always
  * use the VPN.
  */
-async function open(conn: Connection, target: Target, name?: string, app?: string, hello?: Buffer | null): Promise<net.Socket | null> {
+async function open(conn: Connection, target: Target, name?: string, app?: string, hello?: Buffer | null): Promise<Duplex | null> {
   const fake = fakeName(target.host); // relay mode's made-up address, still cached after a switch to the VPN: by name
   if (fake) target = { host: fake, port: target.port };
   const ip = net.isIP(target.host) ? target.host : undefined;
@@ -862,10 +933,10 @@ async function open(conn: Connection, target: Target, name?: string, app?: strin
 }
 
 /** Where each upstream connection goes, for its data's count by site (traffic.ts), which splice starts. */
-const routeOf = new WeakMap<net.Socket, { name?: string; via: Via }>();
+const routeOf = new WeakMap<Duplex, { name?: string; via: Via }>();
 
 /** `up`, sent `hello` first, and its site and way noted for the count. */
-function sent(up: net.Socket | null, name: string | undefined, via: Via, hello?: Buffer | null): net.Socket | null {
+function sent(up: Duplex | null, name: string | undefined, via: Via, hello?: Buffer | null): Duplex | null {
   if (!up) return null;
   routeOf.set(up, { name, via });
   if (hello?.length) up.write(hello);
@@ -975,7 +1046,7 @@ function dohSession(conn: Connection): Promise<http2.ClientHttp2Session | null> 
         up &&
         new Promise<http2.ClientHttp2Session | null>((resolve) => {
           const session = (mine.session = http2.connect(`https://${dohHost}`, {
-            createConnection: () => tls.connect({ socket: up, servername: dohHost, ALPNProtocols: ["h2"] }),
+            createConnection: () => tls.connect({ socket: up as never, servername: dohHost, ALPNProtocols: ["h2"] }),
           }));
           const gone = () => {
             if (doh === mine) doh = null;
@@ -1031,7 +1102,7 @@ async function dohAsk(conn: Connection, path: string, body: Buffer | null, type:
 }
 
 /** Save data: `target` direct if it opens that way with `hello`, else through the VPN. Sends `hello` either way. */
-async function probe(conn: Connection, target: Target, site: string | undefined, hello?: Buffer | null): Promise<net.Socket | null> {
+async function probe(conn: Connection, target: Target, site: string | undefined, hello?: Buffer | null): Promise<Duplex | null> {
   const vpnTarget = net.isIP(target.host) && site && !net.isIP(site) ? { host: site, port: target.port } : target;
   const viaVpn = async () => sent(await dial(conn, vpnTarget), site ?? target.host, "vpn", hello);
   if (!hello?.length) return viaVpn(); // nothing to try it with: not the web
@@ -1074,7 +1145,7 @@ const PUSH_RETRY_MS = 10 * 60_000;
 let pushRefused = 0; // when the direct way last failed (epoch ms)
 
 /** `target` (Google's push messaging) directly if it opens that way with `hello`, else through the VPN. Sends `hello` either way. */
-async function pushAround(conn: Connection, target: Target, site: string | undefined, hello: Buffer): Promise<net.Socket | null> {
+async function pushAround(conn: Connection, target: Target, site: string | undefined, hello: Buffer): Promise<Duplex | null> {
   const viaVpn = async () => sent(await dial(conn, target), site ?? target.host, "vpn", hello);
   // (macOS's global mode takes a direct address around the tun for every app: as probe, nothing's tried there)
   if (pinDirect || !directOk || Date.now() - pushRefused < PUSH_RETRY_MS) return viaVpn();
@@ -1169,7 +1240,7 @@ async function tryVpn(conn: Connection, name: string): Promise<Try> {
   const up = dial(conn, { host: name, port: 443 });
   // a site that doesn't answer keeps the VPN's server trying it (and dial retrying) a long while
   const s = await Promise.race([up, new Promise<null>((r) => setTimeout(r, CHECK_MS, null))]);
-  if (s) return pageOver(s, name);
+  if (s) return pageOver(s as never, name);
   void up.then((late) => late?.destroy());
   return { fail: "silent" };
 }
@@ -1407,13 +1478,13 @@ function youtube(conn: Connection, socket: net.Socket, hello: Buffer, name: stri
   serveYoutube(socket, hello, name, async (host) => {
     const up = await open(conn, { host, port: 443 }, host, app);
     const r = up && routeOf.get(up);
-    if (r) track(up!, r.name, r.via); // its data as it came: compressed, encrypted
+    if (r) track(up as never, r.name, r.via); // its data as it came: compressed, encrypted
     return up;
   });
 }
 
 /** Pipes two sockets into each other until either side closes. */
-function splice(a: net.Socket, b: net.Socket): void {
+function splice(a: net.Socket, b: Duplex): void {
   // The client hung up while the tunnel was opening (tun2socks quitting, a cancelled
   // connection): its "close" already fired, so nothing below would ever close the tunnel.
   if (a.destroyed) return void b.destroy();
@@ -1665,11 +1736,24 @@ export async function startProxy(
   if (port && (await answers(port))) {
     throw Object.assign(new Error(`port ${port} is already in use by another program (or another Foxhole)`), { code: "EADDRINUSE" });
   }
+  const isLocal = (a: string | undefined) => !a || a.startsWith("127.") || a === "::1" || a.startsWith("::ffff:127.");
+  const shared = host !== "127.0.0.1" && host !== "::1";
+  if (shared) {
+    const probe = login("198.51.100.1");
+    if (!probe || (!probe.username && !probe.password)) {
+      throw new Error("Refusing to start shared proxy without authentication credentials");
+    }
+  }
   const sockets = new Set<net.Socket>();
   const accept = (socket: net.Socket) => {
+    const required = login(socket.remoteAddress);
+    if (shared && !isLocal(socket.remoteAddress) && (!required || (!required.username && !required.password))) {
+      socket.destroy();
+      return;
+    }
     sockets.add(socket);
     socket.once("close", () => sockets.delete(socket));
-    handleClient(socket, conn, login(socket.remoteAddress)).catch(() => socket.destroy());
+    handleClient(socket, conn, required).catch(() => socket.destroy());
   };
   const server = net.createServer(accept);
   const door = own ? net.createServer((socket) => (asIs.add(socket), accept(socket))) : null;

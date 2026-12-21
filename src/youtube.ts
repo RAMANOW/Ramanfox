@@ -283,7 +283,7 @@ export function answerEdited(r: http.IncomingMessage, res: http.ServerResponse, 
 // ── The take-over
 
 /** Makes a connection to YouTube's `host` (port 443) the way the proxy's rules give it, or null. */
-export type Opener = (host: string) => Promise<net.Socket | null>;
+export type Opener = (host: string) => Promise<Duplex | null>;
 
 /** A client connection's way to YouTube: its own connections, kept for its next requests. */
 class Upstream extends https.Agent {

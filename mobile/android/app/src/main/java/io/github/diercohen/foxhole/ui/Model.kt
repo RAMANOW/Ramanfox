@@ -122,6 +122,67 @@ data class TvWait(
 @Immutable data class Relay(val deploymentId: String, val set: Boolean)
 
 @Immutable
+data class ShadowsocksInfo(
+  val host: String,
+  val port: Int,
+  val method: String,
+  val name: String?,
+  val set: Boolean,
+)
+
+@Immutable
+data class HopCheck(
+  val hop: String,
+  val ok: Boolean,
+  val ip: String?,
+  val country: String?,
+  val ms: Int,
+  val error: String?,
+)
+
+@Immutable
+data class OutboundTestResult(
+  val mode: String,
+  val ok: Boolean,
+  val hops: List<HopCheck>,
+  val at: Long,
+)
+
+@Immutable data class OutboundTestState(val running: Boolean, val result: OutboundTestResult?)
+
+@Immutable
+data class SpeedProgress(
+  val phase: String,
+  val progress: Int,
+  val pingMs: Int?,
+  val jitterMs: Int?,
+  val downMbps: Double?,
+  val upMbps: Double?,
+  val bytesUsed: Long,
+)
+
+@Immutable
+data class SpeedResult(
+  val id: String,
+  val at: Long,
+  val pingMs: Int,
+  val jitterMs: Int,
+  val downMbps: Double,
+  val upMbps: Double,
+  val bytesUsed: Long,
+  val location: String,
+  val outboundMode: String,
+)
+
+@Immutable
+data class SpeedTestState(
+  val running: Boolean,
+  val progress: SpeedProgress?,
+  val error: String?,
+  val history: List<SpeedResult>,
+)
+
+@Immutable
 data class Settings(
   val share: Boolean,
   val port: Int,
@@ -148,6 +209,8 @@ data class Settings(
   val customFragInterval: String = "",
   val showSpeedBar: Boolean = true,
   val autoCleanIp: Boolean = false,
+  val outboundMode: String = "mozilla",
+  val shadowsocks: ShadowsocksInfo? = null,
 )
 
 @Immutable data class CleanIpEntry(val ip: String, val ms: Int)
@@ -439,6 +502,8 @@ data class State(
   val cleanIp: CleanIpState? = null,
   val liveStats: LiveStats? = null,
   val ping: PingState? = null,
+  val outboundTest: OutboundTestState? = null,
+  val speedTest: SpeedTestState? = null,
 ) {
   /** The window's phase (app.js phase()): its colors and the orb's look. */
   val phase: Phase get() = when {
@@ -545,6 +610,10 @@ data class State(
           customFragInterval = st.optString("customFragInterval", ""),
           showSpeedBar = st.optBoolean("showSpeedBar", true),
           autoCleanIp = st.optBoolean("autoCleanIp", false),
+          outboundMode = st.str("outboundMode") ?: "mozilla",
+          shadowsocks = st.obj("shadowsocks")?.let { ss ->
+            ShadowsocksInfo(ss.optString("host"), ss.optInt("port"), ss.optString("method"), ss.str("name"), ss.optBoolean("set"))
+          },
         ),
         lanIp = o.str("lanIp"),
         shareTg = o.obj("shareTg")?.let { ShareTg(it.optString("link"), Qr.of(it.obj("qr"))) },
@@ -638,6 +707,51 @@ data class State(
             if (pg.has("ms") && !pg.isNull("ms")) pg.optInt("ms") else null,
             if (pg.has("ok") && !pg.isNull("ok")) pg.optBoolean("ok") else null,
             pg.optLong("at"),
+          )
+        },
+        outboundTest = o.obj("outboundTest")?.let { ot ->
+          OutboundTestState(
+            ot.optBoolean("running"),
+            ot.obj("result")?.let { r ->
+              OutboundTestResult(
+                r.optString("mode", "mozilla"),
+                r.optBoolean("ok"),
+                r.optJSONArray("hops").map { h ->
+                  HopCheck(h.optString("hop"), h.optBoolean("ok"), h.str("ip"), h.str("country"), h.optInt("ms"), h.str("error"))
+                },
+                r.optLong("at"),
+              )
+            },
+          )
+        },
+        speedTest = o.obj("speedTest")?.let { sp2 ->
+          SpeedTestState(
+            sp2.optBoolean("running"),
+            sp2.obj("progress")?.let { pr ->
+              SpeedProgress(
+                pr.optString("phase", "ping"),
+                pr.optInt("progress", 0),
+                if (pr.has("pingMs") && !pr.isNull("pingMs")) pr.optInt("pingMs") else null,
+                if (pr.has("jitterMs") && !pr.isNull("jitterMs")) pr.optInt("jitterMs") else null,
+                if (pr.has("downMbps") && !pr.isNull("downMbps")) pr.optDouble("downMbps") else null,
+                if (pr.has("upMbps") && !pr.isNull("upMbps")) pr.optDouble("upMbps") else null,
+                pr.optLong("bytesUsed", 0L),
+              )
+            },
+            sp2.str("error"),
+            sp2.optJSONArray("history").map { hr ->
+              SpeedResult(
+                hr.optString("id"),
+                hr.optLong("at"),
+                hr.optInt("pingMs"),
+                hr.optInt("jitterMs"),
+                hr.optDouble("downMbps"),
+                hr.optDouble("upMbps"),
+                hr.optLong("bytesUsed"),
+                hr.optString("location"),
+                hr.optString("outboundMode", "mozilla"),
+              )
+            },
           )
         },
       )

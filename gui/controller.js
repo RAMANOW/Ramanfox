@@ -21,9 +21,12 @@ import { loadRelay, relayUrl } from "./dist/httprelay.js";
 import { STEPS, KEY_PLACEHOLDER, relayTemplate, workerScript, newAuthKey, highlightJs, deploymentId } from "./dist/relaysetup.js";
 import { network, publicIp, lanIp, firewallHint } from "./dist/netinfo.js";
 import { helperFor, helperInstalled, helperReady } from "./dist/helper.js";
-import { loadSettings, saveSettings, proxyHost, validPort, loginFor, telegramLink, onJoin, ruleable, withNetRule, withHidden, normalizeRange } from "./dist/settings.js";
+import { loadSettings, saveSettings, proxyHost, validPort, loginFor, telegramLink, onJoin, ruleable, withNetRule, withHidden, normalizeRange, generateProxyCredentials, ensureShareCredentials } from "./dist/settings.js";
 import { startTokenReceiver, loadSavedToken, saveToken, forgetToken, tokenProblem } from "./dist/tokenserver.js";
-import { startProxy, onProxyWarning, onServerTrouble, checkSite, checkVpn, VpnCheckError, netState, onNetState, reach, watchReach, NET_CUT, warmUp, closeWarm, lastTunnelActivityAt, refreshWarmPool, sessionBytes, resetSessionBytes, measureTunnelPing } from "./dist/proxy.js";
+import { startProxy, onProxyWarning, onServerTrouble, checkSite, checkVpn, VpnCheckError, netState, onNetState, reach, watchReach, NET_CUT, warmUp, closeWarm, lastTunnelActivityAt, refreshWarmPool, sessionBytes, resetSessionBytes, measureTunnelPing, dialOutboundHop } from "./dist/proxy.js";
+import { parseSsUri } from "./dist/shadowsocks.js";
+import { useOutbound, testOutboundMode } from "./dist/outbound.js";
+import { runSpeedTest, loadSpeedHistory, clearSpeedHistory } from "./dist/speedtest.js";
 import { ensureFragmentBridge, useFragment, resolveFragmentConfig, resetFragmentMemory, beginSmartConnect, currentSmartDecision, clearSmartDecision } from "./dist/fragment.js";
 import { setActiveNetwork, setManualOperator, resetOperatorProfile, operatorSummary, flushNetProfiles, recordDirectBlocked, recordSmartArmOutcome, exportNetProfiles, importNetProfiles } from "./dist/netprofile.js";
 import { scanCleanIps } from "./dist/cleanip.js";
@@ -234,6 +237,13 @@ export class Controller extends EventEmitter {
   #lastSample = { rx: 0, tx: 0, at: 0 };
   #ping = { running: false, ms: null, ok: null, at: 0 };
   #slowPings = 0;
+  #outboundTestRunning = false;
+  #outboundTestResult = null;
+  #speedTestRunning = false;
+  #speedTestStop = null;
+  #speedTestProgress = null;
+  #speedTestError = null;
+  #speedHistory = loadSpeedHistory();
 
   /** `connectLimit`: the longest a connect goes on, in ms (CONNECT_LIMIT_MS; tests: less). */
   constructor({ copy, paste = null, updates, android = null, openSignIn = null, fileIcon = null, phoneApk = null, words = null, connectLimit = CONNECT_LIMIT_MS }) {
@@ -258,6 +268,14 @@ export class Controller extends EventEmitter {
 
   /** connect: to the last location, on a start at login or a restart (opened by hand, it waits for the user); global: going on to whole-system mode. */
   async start({ connect = false, global = false } = {}) {
+    // Task 1 security migration: if LAN/app sharing was already on with empty credentials, auto-generate strong ones
+    const migrated = ensureShareCredentials(this.#settings);
+    if (migrated.generated) {
+      this.#settings = migrated.settings;
+      try { saveSettings(this.#settings); } catch { /* non-fatal; enforced in memory */ }
+      log("security: auto-generated proxy authentication credentials for shared proxy");
+    }
+    useOutbound({ mode: this.#settings.outboundMode ?? "mozilla", shadowsocks: this.#settings.shadowsocks ?? null });
     useRelay(this.#relay()); // where vpn.mozilla.org is blocked, relay Guardian's control calls (httprelay.ts)
     useFragment(() => resolveFragmentConfig(this.#settings.antiDpiMode, this.#settings.fragmentStrategy, { length: this.#settings.customFragLength, interval: this.#settings.customFragInterval }));
     setManualOperator(this.#settings.operatorOverride ?? null);
@@ -1499,7 +1517,7 @@ export class Controller extends EventEmitter {
           if (here && !works && this.#noneAnswer()) {
             recordDirectBlocked(true);
             // Automatic transparent failover to Relay + Domain Fronting when enabled and a relay is already configured
-            if (this.#settings.autoFailover !== false && this.#relay() && !this.#android?.tv) {
+            if (this.#settings.autoFailover !== false && (this.#settings.outboundMode ?? "mozilla") === "mozilla" && this.#relay() && !this.#android?.tv) {
               if (this.#settings.failoverOrder === "direct-fronting-relay") rotateFront();
               log("failover: all Firefox VPN locations blocked here; automatically switching to Relay + Fronting");
               this.#say("warn", "Firefox VPN is blocked on this network · switching to Relay + Fronting…");
@@ -1794,12 +1812,43 @@ export class Controller extends EventEmitter {
   }
 
   setShare(on) {
-    return this.#changeSetting({ share: on === true });
+    const enable = on === true;
+    const patch = { share: enable };
+    if (enable && (!this.#settings.username || !this.#settings.password)) {
+      const gen = generateProxyCredentials();
+      patch.username = this.#settings.username || gen.username;
+      patch.password = this.#settings.password || gen.password;
+    }
+    return this.#changeSetting(patch);
   }
 
   /** Raman Fox (phone): the proxy open to other apps on this phone, at its port (Settings); off, the default: whole-system mode's alone. */
   setAppsProxy(on) {
-    return this.#changeSetting({ appsProxy: on === true });
+    const enable = on === true;
+    const patch = { appsProxy: enable };
+    if (enable && (!this.#settings.username || !this.#settings.password)) {
+      const gen = generateProxyCredentials();
+      patch.username = this.#settings.username || gen.username;
+      patch.password = this.#settings.password || gen.password;
+    }
+    return this.#changeSetting(patch);
+  }
+
+  /** Regenerates strong random proxy credentials (never logged). */
+  async regenerateProxyLogin() {
+    const gen = generateProxyCredentials();
+    const ok = await this.#changeSetting({ username: gen.username, password: gen.password });
+    if (ok) this.#say("ok", "New proxy credentials generated");
+    return ok;
+  }
+
+  /** Copies proxy username:password to clipboard (never logged). */
+  copyProxyLogin() {
+    const u = this.#settings.username, p = this.#settings.password;
+    if (!u && !p) return false;
+    this.#copy?.(`${u}:${p}`);
+    this.#say("ok", "Proxy credentials copied");
+    return true;
   }
 
   /** Settings → Anti-DPI mode: "smart" | "auto" | "standard" | "strong" | "off". */
@@ -2087,6 +2136,141 @@ export class Controller extends EventEmitter {
     return true;
   }
 
+  // ── Task 2: Outbound Mode & Shadowsocks (Mozilla / Shadowsocks / Chain) ─────────────────────────────────────
+
+  /** Settings → Outbound mode: "mozilla" | "shadowsocks" | "chain". */
+  async setOutboundMode(mode) {
+    if (!["mozilla", "shadowsocks", "chain"].includes(mode)) return false;
+    if ((mode === "shadowsocks" || mode === "chain") && !this.#settings.shadowsocks) {
+      this.#note("settings", "error", "Import a Shadowsocks (ss://) server first.");
+      return false;
+    }
+    const ok = await this.#changeSetting({ outboundMode: mode === "mozilla" ? undefined : mode });
+    if (ok) {
+      useOutbound({ mode, shadowsocks: this.#settings.shadowsocks ?? null });
+      closeWarm();
+      this.#proxy?.reset();
+      log(`outbound: mode set to ${mode}`);
+    }
+    return ok;
+  }
+
+  /** Imports a Shadowsocks server from an ss:// URI (paste or QR). Credentials stay on-device and are never logged. */
+  async importShadowsocks(uri) {
+    const raw = typeof uri === "string" && uri.trim() ? uri.trim() : ((await this.#paste?.()) ?? "").trim();
+    const parsed = parseSsUri(raw);
+    if (!parsed) {
+      this.#note("settings", "error", "Invalid ss:// link or unsupported Shadowsocks cipher.");
+      return false;
+    }
+    const ok = await this.#changeSetting({ shadowsocks: parsed });
+    if (ok) {
+      useOutbound({ mode: this.#settings.outboundMode ?? "mozilla", shadowsocks: parsed });
+      closeWarm();
+      this.#proxy?.reset();
+      log(`outbound: Shadowsocks server configured (${parsed.host}:${parsed.port}, ${parsed.method})`);
+      this.#say("ok", "Shadowsocks server saved");
+    }
+    return ok;
+  }
+
+  /** Removes the configured Shadowsocks server and resets outbound mode to Mozilla if needed. */
+  async clearShadowsocks() {
+    const ok = await this.#changeSetting({ shadowsocks: undefined, outboundMode: undefined });
+    if (ok) {
+      useOutbound({ mode: "mozilla", shadowsocks: null });
+      this.#outboundTestResult = null;
+      closeWarm();
+      this.#proxy?.reset();
+      log("outbound: Shadowsocks server removed; switched to Mozilla only");
+    }
+    return ok;
+  }
+
+  /** Tests the selected outbound mode and measures exit IP & country for each hop. */
+  async testOutbound(mode) {
+    if (this.#outboundTestRunning) return this.#outboundTestResult;
+    const targetMode = ["mozilla", "shadowsocks", "chain"].includes(mode) ? mode : (this.#settings.outboundMode ?? "mozilla");
+    this.#outboundTestRunning = true;
+    this.#changed();
+    try {
+      const canMozilla = !!this.#conn?.server && !this.#relayOn();
+      const res = await testOutboundMode({
+        mode: targetMode,
+        shadowsocks: this.#settings.shadowsocks ?? null,
+        ...(canMozilla
+          ? {
+              dialMozilla: (t) => dialOutboundHop(this.#conn, "mozilla", t),
+              dialChain: (t) => dialOutboundHop(this.#conn, "chain", t),
+            }
+          : {}),
+      });
+      this.#outboundTestResult = res;
+      log(`outbound test (${targetMode}): ${res.hops.map((h) => `${h.hop}=${h.ok ? `${h.ip}(${h.country}) ${h.ms}ms` : h.error}`).join(" -> ")}`);
+      return res;
+    } finally {
+      this.#outboundTestRunning = false;
+      this.#changed();
+    }
+  }
+
+  // ── Task 3: Dedicated In-Tunnel Speed Test (Ping, Jitter, Download, Upload, Capped Data, Local History) ────
+
+  /** Runs a capped speed test strictly through the active tunnel (never outside the tunnel when VPN is on). */
+  async runSpeedTest() {
+    if (!this.#active || !this.#proxy) {
+      this.#say("warn", "Connect to VPN before running the speed test");
+      return null;
+    }
+    if (this.#speedTestRunning) return null;
+    const ctrl = new AbortController();
+    this.#speedTestStop = ctrl;
+    this.#speedTestRunning = true;
+    this.#speedTestError = null;
+    this.#speedTestProgress = { phase: "ping", progress: 0, bytesUsed: 0 };
+    this.#changed();
+    try {
+      const res = await runSpeedTest({
+        socksHost: "127.0.0.1",
+        socksPort: this.#proxy.port ?? this.#port,
+        location: this.#active.code,
+        outboundMode: this.#settings.outboundMode ?? "mozilla",
+        signal: ctrl.signal,
+        onProgress: (p) => {
+          this.#speedTestProgress = p;
+          this.#changed();
+        },
+      });
+      this.#speedHistory = loadSpeedHistory();
+      log(`speedtest: ping ${res.pingMs}ms jitter ${res.jitterMs}ms down ${res.downMbps}Mbps up ${res.upMbps}Mbps (${(res.bytesUsed / 1e6).toFixed(2)} MB)`);
+      return res;
+    } catch (err) {
+      if (!ctrl.signal.aborted) {
+        this.#speedTestError = err.message;
+        log(`speedtest: failed: ${err.message}`);
+      }
+      return null;
+    } finally {
+      this.#speedTestRunning = false;
+      this.#speedTestStop = null;
+      this.#changed();
+    }
+  }
+
+  /** Cancels an in-progress speed test immediately. */
+  cancelSpeedTest() {
+    this.#speedTestStop?.abort();
+    return true;
+  }
+
+  /** Clears local speed test history. */
+  clearSpeedHistory() {
+    clearSpeedHistory();
+    this.#speedHistory = [];
+    this.#changed();
+    return true;
+  }
+
   #startLiveStats() {
     this.#stopLiveStats();
     resetSessionBytes();
@@ -2247,6 +2431,9 @@ export class Controller extends EventEmitter {
   /** The login other devices give; both empty: none. HTTP Basic splits the username from the password at the first ":". */
   setLogin(username, password) {
     if (typeof username !== "string" || typeof password !== "string") return;
+    if ((this.#settings.share || this.#settings.appsProxy) && (!username || !password)) {
+      return void this.#note("settings", "error", "Turn off network sharing before clearing proxy credentials.");
+    }
     if (username.includes(":")) return void this.#note("settings", "error", "A username can't contain “:”.");
     if (Buffer.byteLength(username) > 255 || Buffer.byteLength(password) > 255) return void this.#note("settings", "error", "255 bytes at most.");
     return this.#changeSetting({ username, password });
@@ -3360,7 +3547,7 @@ export class Controller extends EventEmitter {
       // the relay's auth key stays in the main process, out of the window; the id (it's in a URL) and whether a key is set are shown
       helper: ["linux", "darwin", "win32"].includes(process.platform) ? helperInstalled() : null, // null: no network helper here
       wantGlobal: !this.#settings.proxyOnly, // the mode shown while off
-      settings: { ...this.#settings, relay: this.#settings.relay ? { deploymentId: this.#settings.relay.deploymentId, set: true } : null },
+      settings: { ...this.#settings, relay: this.#settings.relay ? { deploymentId: this.#settings.relay.deploymentId, set: true } : null, shadowsocks: this.#settings.shadowsocks ? { host: this.#settings.shadowsocks.host, port: this.#settings.shadowsocks.port, method: this.#settings.shadowsocks.method, name: this.#settings.shadowsocks.name ?? null, set: true } : null },
       lanIp: lanIp(),
       shareTg: this.#telegram(),
       smartDns: SMART_DNS ? { on: !!this.#smartDns, error: this.#smartDnsError, yields: this.#smartDnsYields } : null, // null: not on a phone
@@ -3403,6 +3590,8 @@ export class Controller extends EventEmitter {
       cleanIp: { running: this.#cleanIpRunning, report: this.#cleanIpReport },
       liveStats: this.#active ? this.#liveStats : null,
       ping: this.#active ? this.#ping : null,
+      outboundTest: { running: this.#outboundTestRunning, result: this.#outboundTestResult },
+      speedTest: { running: this.#speedTestRunning, progress: this.#speedTestProgress, error: this.#speedTestError, history: this.#speedHistory },
     };
   }
 }

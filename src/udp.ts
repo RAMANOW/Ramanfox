@@ -14,6 +14,8 @@ import { route } from "./split.js";
 import { blocked } from "./blocker.js";
 import { count } from "./traffic.js";
 import { log } from "./log.js";
+import { currentOutbound } from "./outbound.js";
+import { ShadowsocksUdpRelay } from "./shadowsocks.js";
 import { connectFragmentedTls, ensureFragmentBridge, fragmentForAttempt, fragmentOn, noteFragmentSuccess } from "./fragment.js";
 import { dialFirst, passRefused } from "./guardian.js";
 
@@ -301,6 +303,7 @@ export async function udpAssociate(client: net.Socket, conn: Conn, pastTun: Past
   let peer: { address: string; port: number } | null = null; // where the client sends from, and gets its answers
   const flows = new Map<string, Flow>();
   const direct: Partial<Record<"udp4" | "udp6", dgram.Socket>> = {};
+  let ssUdp: ShadowsocksUdpRelay | null = null;
   const toClient = (host: string, p: number, data: Buffer) => peer && relay.send(udpReply(host, p, data), peer.port, peer.address);
 
   const directSocket = (family: "udp4" | "udp6", localAddress?: string) => {
@@ -352,6 +355,12 @@ export async function udpAssociate(client: net.Socket, conn: Conn, pastTun: Past
       flows.set(key, f);
       return f.send(d.data);
     }
+    const ob = currentOutbound();
+    if (ob.mode === "shadowsocks") {
+      if (!ob.shadowsocks) return; // Kill Switch: fail closed
+      ssUdp ??= new ShadowsocksUdpRelay(ob.shadowsocks, (h, p, data) => toClient(h, p, data));
+      return ssUdp.send(d.host, d.port, d.data);
+    }
     if (!udpPortOk(d.port)) {
       // QUIC (browsers then use TCP) or a port the VPN refused lately: dropped, and looked at again after a while.
       // Raman Fox: QUIC's first packets are turned back at once (quicRefusal), not dropped, so the browser goes over
@@ -376,6 +385,8 @@ export async function udpAssociate(client: net.Socket, conn: Conn, pastTun: Past
     for (const f of [...flows.values()]) f.close();
     relay.close();
     for (const s of Object.values(direct)) s?.close();
+    ssUdp?.close();
+    ssUdp = null;
   };
   client.on("data", () => {}); // nothing more comes on it; it's only held open
   client.once("close", end);

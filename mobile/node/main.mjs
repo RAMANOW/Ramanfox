@@ -45,6 +45,9 @@ const ACTIONS = new Set([
   "setTunnelWatchdog", "setAutoAccountSwitch", "setStartOnBoot",
   "scanCleanIps", "exportOperatorProfiles", "importOperatorProfiles", "copyWorkerScript",
   "setTheme", "setShowSpeedBar", "setAutoCleanIp", "setCustomFragment", "applyRegionPreset", "pingNow", "clearLogs",
+  "regenerateProxyLogin", "copyProxyLogin",
+  "setOutboundMode", "importShadowsocks", "clearShadowsocks", "testOutbound",
+  "runSpeedTest", "cancelSpeedTest", "clearSpeedHistory",
 ]);
 
 const app = new net.Socket({ fd: Number(process.argv[2]), readable: true, writable: true });
