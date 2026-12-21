@@ -77,17 +77,49 @@ class Palette(
   a1: androidx.compose.runtime.State<Color> = mutableStateOf(Color(0xFFED2024)),
   a2: androidx.compose.runtime.State<Color> = mutableStateOf(Color(0xFF6E7378)),
   onInk: androidx.compose.runtime.State<Color> = mutableStateOf(Color.White),
+  val theme: String = "classic",
 ) {
   private val g1 = a1
   private val g2 = a2
   private val on = onInk
-  val bg = if (unentitled) Color(0xFF0C0507) else Color(0xFF08090A)
+  val bg = when {
+    unentitled -> Color(0xFF0C0507)
+    theme == "amoled" -> Color(0xFF000000)
+    theme == "ocean" -> Color(0xFF040C14)
+    theme == "purple" -> Color(0xFF090612)
+    else -> Color(0xFF08090A)
+  }
   val ink = Color(0xFFF5F6F4)
-  val fox = if (unentitled) Color(0xFFC0182F) else Color(0xFFED2024)
-  val fox2 = if (unentitled) Color(0xFF8E1024) else Color(0xFFB3121A)
-  val mint = if (unentitled) Color(0xFFE0384F) else Color(0xFF34B356)
-  val sky = if (unentitled) Color(0xFFA3142A) else Color(0xFF3FB866)
-  val violet = if (unentitled) Color(0xFF8E1024) else Color(0xFFED2024)
+  val fox = when {
+    unentitled -> Color(0xFFC0182F)
+    theme == "ocean" -> Color(0xFF0EA5E9)
+    theme == "purple" -> Color(0xFF8B5CF6)
+    else -> Color(0xFFED2024)
+  }
+  val fox2 = when {
+    unentitled -> Color(0xFF8E1024)
+    theme == "ocean" -> Color(0xFF0284C7)
+    theme == "purple" -> Color(0xFF6D28D9)
+    else -> Color(0xFFB3121A)
+  }
+  val mint = when {
+    unentitled -> Color(0xFFE0384F)
+    theme == "ocean" -> Color(0xFF10B981)
+    theme == "purple" -> Color(0xFFA855F7)
+    else -> Color(0xFF34B356)
+  }
+  val sky = when {
+    unentitled -> Color(0xFFA3142A)
+    theme == "ocean" -> Color(0xFF38BDF8)
+    theme == "purple" -> Color(0xFFC084FC)
+    else -> Color(0xFF3FB866)
+  }
+  val violet = when {
+    unentitled -> Color(0xFF8E1024)
+    theme == "ocean" -> Color(0xFF0EA5E9)
+    theme == "purple" -> Color(0xFF8B5CF6)
+    else -> Color(0xFFED2024)
+  }
   val amber = if (unentitled) Color(0xFFD9364A) else Color(0xFFFEBD11)
   val rose = if (unentitled) Color(0xFFE0384F) else Color(0xFFFF5A5E)
 
@@ -153,7 +185,8 @@ fun phasePalette(s: State?): Palette {
   val lost = s?.lost != null && ph != Phase.BUSY
   val unentitled = s?.entitled == false
   val relay = s?.relayOn == true
-  // Raman Fox 2.1.0: Kurdistan's colors. Not connected: its red with a neutral grey; connecting (and offline, waiting
+  val theme = s?.settings?.theme ?: "classic"
+  // Raman Fox 2.4.0: selectable themes (classic, amoled, ocean, purple) with phase transitions. Not connected: its red with a neutral grey; connecting (and offline, waiting
   // to reconnect): the sun's gold; connected (whole system, Android's way, or the proxy): its green; the relay: gold
   // into green. The account without Firefox's VPN keeps its dark red.
   val (a1, a2, on) = when {
@@ -162,8 +195,14 @@ fun phasePalette(s: State?): Palette {
     ph == Phase.BUSY -> Triple(Color(0xFFFEBD11), Color(0xFFE39A0C), Color(0xFF1D1200))
     ph == Phase.ON && relay -> Triple(Color(0xFFFEBD11), Color(0xFF34B356), Color(0xFF1D1200))
     ph == Phase.GLOBAL && relay -> Triple(Color(0xFFFEBD11), Color(0xFF278E43), Color(0xFF1D1200))
+    ph == Phase.ON && theme == "ocean" -> Triple(Color(0xFF10B981), Color(0xFF0EA5E9), Color(0xFF03150F))
+    ph == Phase.GLOBAL && theme == "ocean" -> Triple(Color(0xFF38BDF8), Color(0xFF10B981), Color(0xFF03150F))
+    ph == Phase.ON && theme == "purple" -> Triple(Color(0xFFA855F7), Color(0xFF6366F1), Color.White)
+    ph == Phase.GLOBAL && theme == "purple" -> Triple(Color(0xFFC084FC), Color(0xFF7C3AED), Color.White)
     ph == Phase.ON -> Triple(Color(0xFF34B356), Color(0xFF278E43), Color(0xFF03150F))
     ph == Phase.GLOBAL -> Triple(Color(0xFF3FB866), Color(0xFF278E43), Color(0xFF03150F))
+    theme == "ocean" -> Triple(Color(0xFF0EA5E9), Color(0xFF334155), Color.White)
+    theme == "purple" -> Triple(Color(0xFF8B5CF6), Color(0xFF4C1D95), Color.White)
     else -> Triple(Color(0xFFED2024), Color(0xFF6E7378), Color.White)
   }
   // with Reduce Motion a little quicker, eased out (style.css's still body)
@@ -171,7 +210,7 @@ fun phasePalette(s: State?): Palette {
   val g1 = keptColorAsState(a1, glide, stillTween(500))
   val g2 = keptColorAsState(a2, glide, stillTween(500))
   val ink = rememberUpdatedState(on)
-  return remember(unentitled) { Palette(unentitled, g1, g2, ink) }
+  return remember(unentitled, theme) { Palette(unentitled, g1, g2, ink, theme) }
 }
 
 /** The window's text as it's set: 14px, 1.45 high, the line's room shared above and below as CSS does. */

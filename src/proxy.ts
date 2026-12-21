@@ -294,7 +294,16 @@ function connectThrough(up: tls.TLSSocket, passToken: string, target: Target): P
       settled = true;
       clearTimeout(timer);
       lastTunnelOkAt = Date.now();
-      up.on("data", () => { lastTunnelOkAt = Date.now(); });
+      up.on("data", (d: Buffer) => {
+        lastTunnelOkAt = Date.now();
+        sessionRxBytes += d.length;
+      });
+      const origWrite = up.write.bind(up);
+      up.write = ((chunk: unknown, ...rest: unknown[]) => {
+        if (typeof chunk === "string") sessionTxBytes += Buffer.byteLength(chunk);
+        else if (Buffer.isBuffer(chunk) || chunk instanceof Uint8Array) sessionTxBytes += chunk.byteLength;
+        return (origWrite as (...a: unknown[]) => boolean)(chunk, ...rest);
+      }) as typeof up.write;
       // Hand over any bytes that arrived after the header.
       const leftover = header.subarray(end + 4);
       resolve(up);
@@ -323,8 +332,67 @@ let warmFor = ""; // the server they're to: one at a time, the one in use
 let warming = 0;
 let lastTunnelOkAt = 0; // epoch ms of last confirmed tunnel activity (for the silent dead-tunnel watchdog)
 
+let sessionRxBytes = 0;
+let sessionTxBytes = 0;
+
 /** Epoch ms of the last confirmed upstream tunnel response or data packet (0 before first tunnel). */
 export const lastTunnelActivityAt = (): number => lastTunnelOkAt;
+
+/** Live session download/upload bytes transferred through upstream VPN tunnels. */
+export const sessionBytes = (): { rx: number; tx: number } => ({ rx: sessionRxBytes, tx: sessionTxBytes });
+
+/** Resets live session traffic counters (called on connect/disconnect). */
+export function resetSessionBytes(): void {
+  sessionRxBytes = 0;
+  sessionTxBytes = 0;
+}
+
+/**
+ * Hiddify-style real URL-test ping: sends HTTP GET /generate_204 to www.gstatic.com through the local
+ * SOCKS5 proxy and returns the real end-to-end tunnel latency in ms. Never rejects.
+ */
+export function measureTunnelPing(
+  socksHost: string,
+  socksPort: number,
+  timeoutMs = 4500,
+): Promise<{ ok: boolean; ms: number; error?: string }> {
+  return new Promise((resolve) => {
+    const started = Date.now();
+    let settled = false;
+    const sock = net.connect(socksPort, socksHost);
+    const done = (ok: boolean, error?: string) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      sock.destroy();
+      resolve({ ok, ms: Math.max(1, Date.now() - started), ...(error ? { error } : {}) });
+    };
+    const timer = setTimeout(() => done(false, "timeout"), timeoutMs);
+    timer.unref?.();
+    let stage = 0;
+    let buf = Buffer.alloc(0);
+    sock.once("connect", () => sock.write(Buffer.from([0x05, 0x01, 0x00])));
+    sock.on("data", (d: Buffer) => {
+      if (stage === 0) {
+        if (d.length < 2 || d[0] !== 0x05 || d[1] !== 0x00) return done(false, "socks auth failed");
+        const h = Buffer.from("www.gstatic.com", "ascii");
+        sock.write(Buffer.concat([Buffer.from([0x05, 0x01, 0x00, 0x03, h.length]), h, Buffer.from([0x00, 0x50])]));
+        stage = 1;
+      } else if (stage === 1) {
+        if (d.length < 2 || d[1] !== 0x00) return done(false, `socks connect ${d[1] ?? "err"}`);
+        stage = 2;
+        sock.write("GET /generate_204 HTTP/1.1\r\nHost: www.gstatic.com\r\nConnection: close\r\n\r\n");
+      } else {
+        buf = Buffer.concat([buf, d]);
+        const head = buf.toString("latin1", 0, Math.min(buf.length, 64));
+        if (/^HTTP\/1\.[01]\s+(204|200|30[12])/i.test(head)) done(true);
+        else if (head.includes("\r\n")) done(false, head.split("\r\n", 1)[0]);
+      }
+    });
+    sock.once("error", (e) => done(false, e.message));
+    sock.once("close", () => done(false, "closed"));
+  });
+}
 const serverKey = (s: Upstream) => `${s.hostname} ${s.ip ?? ""} ${s.port}`;
 
 /** Makes ready connections to `server` up to WARM, closing those to another. */

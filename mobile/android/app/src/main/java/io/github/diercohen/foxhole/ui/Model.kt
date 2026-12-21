@@ -142,6 +142,12 @@ data class Settings(
   val tunnelWatchdog: Boolean = true,
   val autoAccountSwitch: Boolean = true,
   val startOnBoot: Boolean = false,
+  val theme: String = "classic",
+  val regionPreset: String? = null,
+  val customFragLength: String = "",
+  val customFragInterval: String = "",
+  val showSpeedBar: Boolean = true,
+  val autoCleanIp: Boolean = false,
 )
 
 @Immutable data class CleanIpEntry(val ip: String, val ms: Int)
@@ -159,6 +165,24 @@ data class CleanIpState(
   val running: Boolean,
   val tested: Int = 0,
   val succeeded: Int = 0,
+)
+
+@Immutable
+data class LiveStats(
+  val rxBps: Long,
+  val txBps: Long,
+  val rxTotal: Long,
+  val txTotal: Long,
+  val connectedAt: Long,
+  val history: List<Long>,
+)
+
+@Immutable
+data class PingState(
+  val running: Boolean,
+  val ms: Int?,
+  val ok: Boolean?,
+  val at: Long,
 )
 
 @Immutable
@@ -413,6 +437,8 @@ data class State(
   val netCheck: NetCheckState? = null,
   val dpiTest: DpiTestState? = null,
   val cleanIp: CleanIpState? = null,
+  val liveStats: LiveStats? = null,
+  val ping: PingState? = null,
 ) {
   /** The window's phase (app.js phase()): its colors and the orb's look. */
   val phase: Phase get() = when {
@@ -513,6 +539,12 @@ data class State(
           tunnelWatchdog = st.optBoolean("tunnelWatchdog", true),
           autoAccountSwitch = st.optBoolean("autoAccountSwitch", true),
           startOnBoot = st.optBoolean("startOnBoot", false),
+          theme = st.str("theme") ?: "classic",
+          regionPreset = st.str("regionPreset"),
+          customFragLength = st.optString("customFragLength", ""),
+          customFragInterval = st.optString("customFragInterval", ""),
+          showSpeedBar = st.optBoolean("showSpeedBar", true),
+          autoCleanIp = st.optBoolean("autoCleanIp", false),
         ),
         lanIp = o.str("lanIp"),
         shareTg = o.obj("shareTg")?.let { ShareTg(it.optString("link"), Qr.of(it.obj("qr"))) },
@@ -594,6 +626,19 @@ data class State(
         cleanIp = o.obj("cleanIp")?.let { ci ->
           val rep = ci.obj("report")
           CleanIpState(ci.optBoolean("running"), rep?.optInt("tested") ?: 0, rep?.optInt("succeeded") ?: 0)
+        },
+        liveStats = o.obj("liveStats")?.let { ls ->
+          val hArr = ls.optJSONArray("history")
+          val hist = if (hArr != null) List(hArr.length()) { hArr.optLong(it) } else emptyList()
+          LiveStats(ls.optLong("rxBps"), ls.optLong("txBps"), ls.optLong("rxTotal"), ls.optLong("txTotal"), ls.optLong("connectedAt"), hist)
+        },
+        ping = o.obj("ping")?.let { pg ->
+          PingState(
+            pg.optBoolean("running"),
+            if (pg.has("ms") && !pg.isNull("ms")) pg.optInt("ms") else null,
+            if (pg.has("ok") && !pg.isNull("ok")) pg.optBoolean("ok") else null,
+            pg.optLong("at"),
+          )
         },
       )
     }

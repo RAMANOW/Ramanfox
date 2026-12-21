@@ -39,6 +39,32 @@ export interface Settings {
   tunnelWatchdog?: false; // silent dead-tunnel watchdog (proxy.ts lastTunnelActivityAt); on, no key
   autoAccountSwitch?: false; // switch to another signed-in account when the VPN quota runs out; on, no key
   startOnBoot?: true; // Raman Fox (phone): connect automatically after the phone boots; off, no key
+  theme?: Exclude<ThemeId, "classic">; // Raman Fox UI theme (amoled, ocean, purple); classic: omitted
+  regionPreset?: RegionPreset; // Hiddify-style quick region preset (ir, ru, cn, free)
+  customFragLength?: string; // optional manual TLS fragment byte range "min-max" (e.g. "10-40")
+  customFragInterval?: string; // optional manual TLS fragment delay range "min-max" ms (e.g. "5-15")
+  showSpeedBar?: false; // live speed & traffic bar on Home screen; on, no key
+  autoCleanIp?: true; // auto-scan Clean IPs when switching operator/network; off, no key
+}
+
+export type ThemeId = "classic" | "amoled" | "ocean" | "purple";
+export type RegionPreset = "ir" | "ru" | "cn" | "free";
+
+/** Parses a "min-max" integer range (or single int "n" as [n, n]) within [lo, hi]; null if invalid. Pure. */
+export function parseRange(raw: unknown, lo: number, hi: number): [number, number] | null {
+  if (typeof raw !== "string") return null;
+  const m = raw.trim().match(/^(\d{1,4})(?:\s*-\s*(\d{1,4}))?$/);
+  if (!m) return null;
+  const a = Number(m[1]);
+  const b = m[2] !== undefined ? Number(m[2]) : a;
+  if (!Number.isInteger(a) || !Number.isInteger(b) || a < lo || b > hi || a > b) return null;
+  return [a, b];
+}
+
+/** Canonicalizes a validated "min-max" range string, or undefined when invalid/empty. Pure. */
+export function normalizeRange(raw: unknown, lo: number, hi: number): string | undefined {
+  const r = parseRange(raw, lo, hi);
+  return r ? `${r[0]}-${r[1]}` : undefined;
 }
 
 export type AntiDpiMode = "smart" | "auto" | "standard" | "strong" | "off";
@@ -154,6 +180,12 @@ export function parseSettings(json: string): Settings {
     ...(o.tunnelWatchdog === false && { tunnelWatchdog: false as const }),
     ...(o.autoAccountSwitch === false && { autoAccountSwitch: false as const }),
     ...(o.startOnBoot === true && { startOnBoot: true as const }),
+    ...(o.theme === "amoled" || o.theme === "ocean" || o.theme === "purple" ? { theme: o.theme } : {}),
+    ...(o.regionPreset === "ir" || o.regionPreset === "ru" || o.regionPreset === "cn" || o.regionPreset === "free" ? { regionPreset: o.regionPreset } : {}),
+    ...(normalizeRange(o.customFragLength, 1, 1024) ? { customFragLength: normalizeRange(o.customFragLength, 1, 1024) } : {}),
+    ...(normalizeRange(o.customFragInterval, 0, 500) ? { customFragInterval: normalizeRange(o.customFragInterval, 0, 500) } : {}),
+    ...(o.showSpeedBar === false && { showSpeedBar: false as const }),
+    ...(o.autoCleanIp === true && { autoCleanIp: true as const }),
   };
 }
 

@@ -193,19 +193,47 @@ export const FRAGMENT_PROFILES: readonly Readonly<FragmentConfig>[] = Object.fre
  * Resolves user-selected Anti-DPI mode ("smart" | "auto" | "standard" | "strong" | "off") and optional
  * fragmentation strategy ("auto" | named profile) into a live FragmentConfig. Pure.
  */
-export function resolveFragmentConfig(mode?: string | null, strategy?: string | null): FragmentConfig {
+function parseCustomRange(raw: string | undefined | null, lo: number, hi: number): [number, number] | null {
+  if (typeof raw !== "string") return null;
+  const m = raw.trim().match(/^(\d{1,4})(?:\s*-\s*(\d{1,4}))?$/);
+  if (!m) return null;
+  const a = Number(m[1]);
+  const b = m[2] !== undefined ? Number(m[2]) : a;
+  if (a < lo || b > hi || a > b) return null;
+  return [a, b];
+}
+
+export function resolveFragmentConfig(
+  mode?: string | null,
+  strategy?: string | null,
+  custom?: { length?: string | null; interval?: string | null },
+): FragmentConfig {
   if (mode === "off") return { ...DEFAULT_FRAGMENT, enabled: false, mode: "off", name: "off", pinned: true };
+  let base: FragmentConfig;
   if (strategy && strategy !== "auto") {
     const picked = FRAGMENT_PROFILES.find((p) => p.name === strategy);
-    if (picked) return mode === "smart" ? { ...picked, pinned: true, smart: true } : { ...picked, pinned: true };
-  }
-  if (mode === "smart") return { ...DEFAULT_FRAGMENT, smart: true };
-  if (mode === "strong") {
+    base = picked ? (mode === "smart" ? { ...picked, pinned: true, smart: true } : { ...picked, pinned: true }) : { ...DEFAULT_FRAGMENT };
+  } else if (mode === "smart") {
+    base = { ...DEFAULT_FRAGMENT, smart: true };
+  } else if (mode === "strong") {
     const stealth = FRAGMENT_PROFILES.find((p) => p.name === "tlshello-stealth")!;
-    return { ...stealth, pinned: true };
+    base = { ...stealth, pinned: true };
+  } else if (mode === "standard") {
+    base = { ...DEFAULT_FRAGMENT, pinned: true };
+  } else {
+    base = { ...DEFAULT_FRAGMENT };
   }
-  if (mode === "standard") return { ...DEFAULT_FRAGMENT, pinned: true };
-  return { ...DEFAULT_FRAGMENT };
+  const len = parseCustomRange(custom?.length, 1, 1024);
+  const iv = parseCustomRange(custom?.interval, 0, 500);
+  if (len || iv) {
+    return normalizeFragment({
+      ...base,
+      ...(len ? { minLength: len[0], maxLength: len[1] } : {}),
+      ...(iv ? { minIntervalMs: iv[0], maxIntervalMs: iv[1] } : {}),
+      pinned: true,
+    });
+  }
+  return base;
 }
 
 /** Converts a bandit arm's fragment variant name into an executable FragmentConfig. Pure. */

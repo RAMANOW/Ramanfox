@@ -112,6 +112,38 @@ try {
   assert.ok(expLink && expLink.startsWith("foxhole://settings?d="), "exports Smart AI profiles link");
   assert.equal(await c.importOperatorProfiles(expLink), 0, "re-importing own profiles is a safe no-op");
 
+  // v2.4.0 Hiddify-style controls: theme, region preset, custom TLS fragment, live speed bar, auto-clean-ip, clearLogs
+  assert.equal(await c.setTheme("amoled"), true);
+  assert.equal(c.state().settings.theme, "amoled");
+  assert.equal(await c.setTheme("ocean"), true);
+  assert.equal(c.state().settings.theme, "ocean");
+  assert.equal(await c.setTheme("classic"), true);
+  assert.equal(c.state().settings.theme, undefined);
+
+  assert.equal(await c.setShowSpeedBar(false), true);
+  assert.equal(c.state().settings.showSpeedBar, false);
+  assert.equal(await c.setShowSpeedBar(true), true);
+  assert.equal(c.state().settings.showSpeedBar, undefined);
+
+  assert.equal(await c.setAutoCleanIp(true), true);
+  assert.equal(c.state().settings.autoCleanIp, true);
+  assert.equal(await c.setAutoCleanIp(false), true);
+  assert.equal(c.state().settings.autoCleanIp, undefined);
+
+  assert.equal(await c.setCustomFragment("8-24", "4-12"), true);
+  assert.equal(c.state().settings.customFragLength, "8-24");
+  assert.equal(c.state().settings.customFragInterval, "4-12");
+  assert.equal(await c.setCustomFragment("bad", ""), false, "invalid fragment range rejected");
+  assert.equal(await c.setCustomFragment("", ""), true);
+  assert.equal(c.state().settings.customFragLength, undefined);
+
+  assert.equal(await c.applyRegionPreset("ir"), true);
+  assert.equal(c.state().settings.regionPreset, "ir");
+  assert.equal(c.state().settings.antiDpiMode, "smart");
+  assert.equal(await c.applyRegionPreset("cn"), true);
+  assert.equal(c.state().settings.fragmentStrategy, "tlshello-stealth-padded");
+  assert.equal(c.clearLogs(), true);
+
   // Kurdish Sorani (ckb.js) covers every new Settings control key
   const ckb = globalThis.CKB;
   for (const key of [

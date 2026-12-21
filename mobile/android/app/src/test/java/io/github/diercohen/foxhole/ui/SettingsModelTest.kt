@@ -174,4 +174,38 @@ class SettingsModelTest {
     assertEquals(28, s.cleanIp?.tested)
     assertEquals(12, s.cleanIp?.succeeded)
   }
+
+  @Test
+  fun parsesV240ThemesPresetsLiveStatsAndPing() {
+    val json = """
+      {
+        "version": "2.4.0",
+        "settings": {
+          "share": false, "port": 1080, "username": "", "password": "",
+          "theme": "ocean",
+          "regionPreset": "ir",
+          "customFragLength": "8-24",
+          "customFragInterval": "4-12",
+          "showSpeedBar": false,
+          "autoCleanIp": true
+        },
+        "liveStats": {
+          "rxBps": 524288, "txBps": 65536, "rxTotal": 10485760, "txTotal": 1048576,
+          "connectedAt": 1750000000000, "history": [1024, 4096, 8192]
+        },
+        "ping": { "running": false, "ms": 142, "ok": true, "at": 1750000005000 }
+      }
+    """.trimIndent()
+    val s = State.parse(org.json.JSONObject(json))
+    assertEquals("ocean", s.settings.theme)
+    assertEquals("ir", s.settings.regionPreset)
+    assertEquals("8-24", s.settings.customFragLength)
+    assertEquals("4-12", s.settings.customFragInterval)
+    assertFalse(s.settings.showSpeedBar)
+    assertTrue(s.settings.autoCleanIp)
+    assertEquals(524288L, s.liveStats?.rxBps)
+    assertEquals(3, s.liveStats?.history?.size)
+    assertEquals(142, s.ping?.ms)
+    assertTrue(s.ping?.ok == true)
+  }
 }

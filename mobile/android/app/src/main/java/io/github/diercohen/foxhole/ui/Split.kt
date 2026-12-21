@@ -750,7 +750,15 @@ fun ColumnScope.Picker(s: State, nav: Nav) {
   val typed = nav.picker.trim()
   val q = typed.lowercase()
   val all = sp.apps.orEmpty()
-  val found = remember(all, q) { pickerApps(all, q) }
+  var appKind by remember { mutableStateOf("all") }
+  val filtered = remember(all, appKind) {
+    when (appKind) {
+      "user" -> all.filter { !it.id.startsWith("com.android.") && !it.id.startsWith("com.google.android.") }
+      "sys" -> all.filter { it.id.startsWith("com.android.") || it.id.startsWith("com.google.android.") }
+      else -> all
+    }
+  }
+  val found = remember(filtered, q) { pickerApps(filtered, q) }
   val way = if (sp.default == "vpn") w.t("Direct") else "VPN"
   fun pick(id: String) = Client.scope.launchCatching { if (Client.act("addRule", "app:$id") == true) nav.hide(DialogId.APPS) }
   val n = all.size
@@ -771,6 +779,19 @@ fun ColumnScope.Picker(s: State, nav: Nav) {
       found.firstOrNull()?.let { pick(it.id) } ?: run { if (sp.canTypeApp && typed.isNotEmpty()) pick(typed) }
     },
   )
+  Row(Modifier.fillMaxWidth().padding(bottom = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+    val kinds = listOf("all" to w.t("All"), "user" to w.t("User apps"), "sys" to w.t("System apps"))
+    for ((k, lbl) in kinds) {
+      val picked = appKind == k
+      Box(
+        Modifier.tap(999.dp, pressed = 0.96f, label = lbl) { appKind = k }
+          .background(if (picked) p.a1.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.05f), RoundedCornerShape(999.dp))
+          .padding(horizontal = 12.dp, vertical = 6.dp),
+      ) {
+        CssText(lbl, style = baseText().css(12f, if (picked) 700 else 500, if (picked) p.ink else p.ink2, lineHeight = 1.2f))
+      }
+    }
+  }
   val list = rememberLazyListState()
   val first = remember { FocusRequester() }
   // a TV's remote starts in the list (↑ to the field), as the window's

@@ -469,6 +469,8 @@ private fun SortSeg(s: State, list: LazyListState) {
   val w = LocalWords.current
   val p = LocalPalette.current
   val scope = rememberCoroutineScope()
+  val checking = s.servers?.checking == true
+  Column(Modifier.fillMaxWidth()) {
   Seg(
     listOf(null to w.t("Free first"), null to w.t("A–Z"), null to w.t("Fastest")), SORTS.indexOf(s.settings.sort).coerceAtLeast(0),
     {
@@ -479,6 +481,14 @@ private fun SortSeg(s: State, list: LazyListState) {
     padX = 8.dp, padY = 6.dp, size = 12f, fill = true,
     thumb = linear(135f, p.mint, p.sky), thumbGlow = p.mint, pickedInk = Color(0xFF08100D), glowY = 6.dp, glowBlur = 18.dp,
   )
+  Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 4.dp, bottom = 6.dp), horizontalArrangement = Arrangement.End) {
+    Btn(if (checking) w.t("Testing servers…") else w.t("Test & sort all"), icon = R.drawable.ic_bolt, enabled = !checking) {
+      Client.fire("setSort", "speed")
+      Client.fire("checkServers", true)
+      scope.launch { list.animateScrollToItem(0) }
+    }
+  }
+  }
 }
 
 /** The look's button beside the count (index.html #loc-check): which locations answer here, looked at again now; its icon turns while it looks. */

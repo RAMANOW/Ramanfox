@@ -21,9 +21,9 @@ import { loadRelay, relayUrl } from "./dist/httprelay.js";
 import { STEPS, KEY_PLACEHOLDER, relayTemplate, workerScript, newAuthKey, highlightJs, deploymentId } from "./dist/relaysetup.js";
 import { network, publicIp, lanIp, firewallHint } from "./dist/netinfo.js";
 import { helperFor, helperInstalled, helperReady } from "./dist/helper.js";
-import { loadSettings, saveSettings, proxyHost, validPort, loginFor, telegramLink, onJoin, ruleable, withNetRule, withHidden } from "./dist/settings.js";
+import { loadSettings, saveSettings, proxyHost, validPort, loginFor, telegramLink, onJoin, ruleable, withNetRule, withHidden, normalizeRange } from "./dist/settings.js";
 import { startTokenReceiver, loadSavedToken, saveToken, forgetToken, tokenProblem } from "./dist/tokenserver.js";
-import { startProxy, onProxyWarning, onServerTrouble, checkSite, checkVpn, VpnCheckError, netState, onNetState, reach, watchReach, NET_CUT, warmUp, closeWarm, lastTunnelActivityAt, refreshWarmPool } from "./dist/proxy.js";
+import { startProxy, onProxyWarning, onServerTrouble, checkSite, checkVpn, VpnCheckError, netState, onNetState, reach, watchReach, NET_CUT, warmUp, closeWarm, lastTunnelActivityAt, refreshWarmPool, sessionBytes, resetSessionBytes, measureTunnelPing } from "./dist/proxy.js";
 import { ensureFragmentBridge, useFragment, resolveFragmentConfig, resetFragmentMemory, beginSmartConnect, currentSmartDecision, clearSmartDecision } from "./dist/fragment.js";
 import { setActiveNetwork, setManualOperator, resetOperatorProfile, operatorSummary, flushNetProfiles, recordDirectBlocked, recordSmartArmOutcome, exportNetProfiles, importNetProfiles } from "./dist/netprofile.js";
 import { scanCleanIps } from "./dist/cleanip.js";
@@ -31,7 +31,7 @@ import { postConnectCheck, probeDpi, formatDiagnosticReport } from "./dist/diagn
 import { ServerCheck, sortLocations, FASTEST_CODE } from "./dist/servercheck.js";
 import { startSmartDns, smartDnsHost, smartDnsProblem } from "./dist/smartdns.js";
 import { startGateway } from "./dist/gateway.js";
-import { log, logLines, onLog } from "./dist/log.js";
+import { log, logLines, onLog, clearLog } from "./dist/log.js";
 import { useSplit, splitSummary, parseRule, parseSite, appOf, wayOf, hits, recentSites, countryOf, withCountry, smartHits } from "./dist/split.js";
 import { useBlocker, blockerOf, refreshBlocker, onBlockerChange, listState, LIST_IDS } from "./dist/blocker.js";
 import { useYoutube, onYoutubeNotice, forgetRefusers } from "./dist/youtube.js";
@@ -229,6 +229,11 @@ export class Controller extends EventEmitter {
   #watchdogChecking = false;
   #quotaTried = new Set();
   #quotaSwitching = false;
+  #liveStats = null;
+  #statsTimer = null;
+  #lastSample = { rx: 0, tx: 0, at: 0 };
+  #ping = { running: false, ms: null, ok: null, at: 0 };
+  #slowPings = 0;
 
   /** `connectLimit`: the longest a connect goes on, in ms (CONNECT_LIMIT_MS; tests: less). */
   constructor({ copy, paste = null, updates, android = null, openSignIn = null, fileIcon = null, phoneApk = null, words = null, connectLimit = CONNECT_LIMIT_MS }) {
@@ -254,7 +259,7 @@ export class Controller extends EventEmitter {
   /** connect: to the last location, on a start at login or a restart (opened by hand, it waits for the user); global: going on to whole-system mode. */
   async start({ connect = false, global = false } = {}) {
     useRelay(this.#relay()); // where vpn.mozilla.org is blocked, relay Guardian's control calls (httprelay.ts)
-    useFragment(() => resolveFragmentConfig(this.#settings.antiDpiMode, this.#settings.fragmentStrategy));
+    useFragment(() => resolveFragmentConfig(this.#settings.antiDpiMode, this.#settings.fragmentStrategy, { length: this.#settings.customFragLength, interval: this.#settings.customFragInterval }));
     setManualOperator(this.#settings.operatorOverride ?? null);
     this.#android?.setStartOnBoot?.(this.#settings.startOnBoot === true);
     this.#syncWatchdog();
@@ -310,6 +315,7 @@ export class Controller extends EventEmitter {
           this.#servers.forget();
           void this.#servers.look(this.#countries);
           if (this.#settings.autoReconnect !== false && this.#active && !this.#busy && !this.#lost) void this.#verifyAfterNetworkSwitch();
+          if (this.#settings.autoCleanIp === true && !this.#cleanIpRunning) void this.scanCleanIps();
         }
         this.#serversWhere = where;
         const has = n !== null || lan !== null;
@@ -1435,7 +1441,9 @@ export class Controller extends EventEmitter {
         recordDirectBlocked(false);
         warmUp(this.#conn.server); // pre-warm fragmented TLS tunnels for instant first requests
       }
+      this.#startLiveStats();
       this.#schedulePostConnectCheck();
+      setTimeout(() => { if (this.#active && !this.#busy) void this.pingNow(); }, 2200).unref?.();
       void refreshBlocker(); // a list that didn't come directly comes through the VPN now
       if (relay) void this.#askTrust();
       else this.#refreshUsage();
@@ -1971,6 +1979,152 @@ export class Controller extends EventEmitter {
     return { key, copied: true };
   }
 
+  /** Settings → Theme: "classic" | "amoled" | "ocean" | "purple". */
+  setTheme(theme) {
+    if (!["classic", "amoled", "ocean", "purple"].includes(theme)) return false;
+    return this.#changeSetting({ theme: theme === "classic" ? undefined : theme });
+  }
+
+  /** Settings → Show live speed & traffic bar on Home screen. */
+  setShowSpeedBar(on) {
+    return this.#changeSetting({ showSpeedBar: on === false ? false : undefined });
+  }
+
+  /** Settings → Auto-scan Clean IPs when switching operator/network. */
+  setAutoCleanIp(on) {
+    return this.#changeSetting({ autoCleanIp: on === true ? true : undefined });
+  }
+
+  /** Settings → Custom TLS fragment length ("min-max" bytes) & interval ("min-max" ms). Empty clears. */
+  async setCustomFragment(length, interval) {
+    const cleanLen = String(length ?? "").trim() ? normalizeRange(String(length), 1, 1024) : undefined;
+    const cleanIv = String(interval ?? "").trim() ? normalizeRange(String(interval), 0, 500) : undefined;
+    if (String(length ?? "").trim() && !cleanLen) {
+      this.#note("settings", "error", "Fragment length must be min-max between 1 and 1024 (e.g. 10-40).");
+      return false;
+    }
+    if (String(interval ?? "").trim() && !cleanIv) {
+      this.#note("settings", "error", "Fragment interval must be min-max between 0 and 500 ms (e.g. 5-15).");
+      return false;
+    }
+    const ok = await this.#changeSetting({ customFragLength: cleanLen, customFragInterval: cleanIv });
+    if (ok) {
+      closeWarm();
+      log(`anti-dpi: custom fragment length=${cleanLen ?? "auto"} interval=${cleanIv ?? "auto"}`);
+    }
+    return ok;
+  }
+
+  /** Hiddify-style one-tap Region Presets: "ir" | "ru" | "cn" | "free". */
+  async applyRegionPreset(preset) {
+    if (!["ir", "ru", "cn", "free"].includes(preset)) return false;
+    const patch =
+      preset === "ir"
+        ? { regionPreset: "ir", antiDpiMode: "smart", fragmentStrategy: undefined, autoFailover: undefined, killSwitch: undefined, autoReconnect: undefined, tunnelWatchdog: undefined }
+        : preset === "ru"
+          ? { regionPreset: "ru", antiDpiMode: "smart", fragmentStrategy: undefined, autoFailover: undefined, killSwitch: undefined, autoReconnect: undefined }
+          : preset === "cn"
+            ? { regionPreset: "cn", antiDpiMode: "strong", fragmentStrategy: "tlshello-stealth-padded", autoFailover: undefined, killSwitch: undefined, autoReconnect: undefined }
+            : { regionPreset: "free", antiDpiMode: "standard", fragmentStrategy: undefined };
+    const ok = await this.#changeSetting(patch);
+    if (!ok) return false;
+    // Also align Smart Split Tunneling with the chosen region
+    const curSplit = this.#settings.split;
+    const wantSmart = preset === "ir" ? true : preset === "ru" ? "ru" : undefined;
+    if (curSplit.smart !== wantSmart) {
+      const nextSplit = { ...curSplit };
+      if (wantSmart === undefined) delete nextSplit.smart;
+      else nextSplit.smart = wantSmart;
+      this.#saveSplit(nextSplit);
+    }
+    closeWarm();
+    log(`preset: applied region preset "${preset}"`);
+    this.#say("ok", `Region preset applied (${preset.toUpperCase()})`);
+    return true;
+  }
+
+  /** Real HTTP 204 URL-test ping through the active VPN tunnel (Hiddify-style). */
+  async pingNow() {
+    if (!this.#active || !this.#proxy) return null;
+    if (this.#ping.running) return this.#ping;
+    this.#ping = { ...this.#ping, running: true };
+    this.#changed();
+    try {
+      const r = await measureTunnelPing("127.0.0.1", this.#port, 4500);
+      this.#ping = { running: false, ms: r.ok ? r.ms : null, ok: r.ok, at: Date.now() };
+      if (r.ok) {
+        log(`ping: ${r.ms} ms (${this.#active.code})`);
+        if (r.ms > 1800) {
+          this.#slowPings++;
+          if (this.#slowPings >= 2 && this.#viaFastest && this.#settings.autoReconnect !== false && !this.#busy) {
+            this.#slowPings = 0;
+            const alt = this.#servers.best(this.#countries, this.#active, this.#active);
+            if (alt && alt.code !== this.#active.code) {
+              log(`auto-switch: ${this.#active.code} is slow (${r.ms} ms); switching to ${alt.code}`);
+              this.#say("warn", `Slow server (${r.ms} ms) · switching to ${label(alt)}…`);
+              void this.connect(alt.code);
+            }
+          }
+        } else {
+          this.#slowPings = 0;
+        }
+      } else {
+        log(`ping: failed (${r.error ?? "no answer"})`);
+      }
+      this.#changed();
+      return this.#ping;
+    } catch {
+      this.#ping = { running: false, ms: null, ok: false, at: Date.now() };
+      this.#changed();
+      return this.#ping;
+    }
+  }
+
+  /** Clears the in-memory log buffer (Settings → Live Log Viewer). */
+  clearLogs() {
+    clearLog();
+    this.#changed();
+    return true;
+  }
+
+  #startLiveStats() {
+    this.#stopLiveStats();
+    resetSessionBytes();
+    const now = Date.now();
+    this.#lastSample = { rx: 0, tx: 0, at: now };
+    this.#liveStats = { rxBps: 0, txBps: 0, rxTotal: 0, txTotal: 0, connectedAt: now, history: [0] };
+    this.#statsTimer = setInterval(() => {
+      if (!this.#active || !this.#liveStats) return;
+      const cur = sessionBytes();
+      const t = Date.now();
+      const dt = Math.max(0.2, (t - this.#lastSample.at) / 1000);
+      const rxBps = Math.max(0, Math.round((cur.rx - this.#lastSample.rx) / dt));
+      const txBps = Math.max(0, Math.round((cur.tx - this.#lastSample.tx) / dt));
+      this.#lastSample = { rx: cur.rx, tx: cur.tx, at: t };
+      const hist = [...this.#liveStats.history, rxBps + txBps].slice(-20);
+      this.#liveStats = {
+        rxBps,
+        txBps,
+        rxTotal: cur.rx,
+        txTotal: cur.tx,
+        connectedAt: this.#liveStats.connectedAt,
+        history: hist,
+      };
+      this.#changed();
+    }, 1000);
+    this.#statsTimer.unref?.();
+  }
+
+  #stopLiveStats() {
+    if (this.#statsTimer) {
+      clearInterval(this.#statsTimer);
+      this.#statsTimer = null;
+    }
+    this.#liveStats = null;
+    this.#ping = { running: false, ms: null, ok: null, at: 0 };
+    this.#slowPings = 0;
+  }
+
   /** Settings → On this network: what joining `net` does from now on ("connect", "pause", or null for nothing). */
   setNetRule(net, rule) {
     if (ruleable(net)) return this.#changeSetting({ networks: withNetRule(this.#settings.networks, net, rule) });
@@ -2290,6 +2444,7 @@ export class Controller extends EventEmitter {
     } catch (err) {
       // e.g. the port is taken: nothing listens now, so say disconnected
       this.#active = null;
+      this.#stopLiveStats();
       this.#say("error", `proxy couldn't start on ${this.#host}:${this.#port}: ${err.message} — disconnected`);
     } finally {
       this.#busy = false;
@@ -3246,6 +3401,8 @@ export class Controller extends EventEmitter {
       netCheck: { running: this.#netCheckRunning, report: this.#netCheckView() },
       dpiTest: { running: this.#dpiTestRunning, report: this.#dpiTestView() },
       cleanIp: { running: this.#cleanIpRunning, report: this.#cleanIpReport },
+      liveStats: this.#active ? this.#liveStats : null,
+      ping: this.#active ? this.#ping : null,
     };
   }
 }

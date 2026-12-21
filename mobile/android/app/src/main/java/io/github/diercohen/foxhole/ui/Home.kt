@@ -785,17 +785,117 @@ private fun LeakPill(s: State, ph: Phase, nav: Nav) {
     else -> Kurdistan.gold to w.t("Check for leaks")
   }
   val shape = RoundedCornerShape(999.dp)
-  Row(
-    Modifier.padding(top = 10.dp).height(34.dp)
-      .tap(999.dp, pressed = 0.97f, label = w.t("Leak test")) { nav.open(SheetId.LEAK) }
-      .background(Color.White.copy(alpha = 0.05f), shape).insetShadow(shape, 0.dp, 0.dp, 1.dp, tint.copy(alpha = 0.45f))
-      .padding(horizontal = 14.dp),
-    verticalAlignment = Alignment.CenterVertically,
-    horizontalArrangement = Arrangement.spacedBy(7.dp),
+  val ping = s.ping
+  val pingTint = when {
+    ping == null || ping.running -> p.amber
+    ping.ok == false || ping.ms == null -> p.rose
+    ping.ms < 200 -> p.mint
+    ping.ms < 500 -> p.amber
+    else -> p.rose
+  }
+  val pingText = when {
+    ping?.running == true -> "…"
+    ping?.ok == true && ping.ms != null -> w.t("{} ms", ping.ms)
+    ping?.ok == false -> w.t("Timeout")
+    else -> w.t("Ping")
+  }
+  Column(Modifier.fillMaxWidth().padding(top = 10.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+      Row(
+        Modifier.height(34.dp)
+          .tap(999.dp, pressed = 0.97f, label = w.t("Leak test")) { nav.open(SheetId.LEAK) }
+          .background(Color.White.copy(alpha = 0.05f), shape).insetShadow(shape, 0.dp, 0.dp, 1.dp, tint.copy(alpha = 0.45f))
+          .padding(horizontal = 13.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+      ) {
+        Ico(R.drawable.ic_shield, size = 15.dp, tint = tint)
+        CssText(word, style = baseText().css(12.5f, 650, p.ink2, lineHeight = 1.2f), maxLines = 1)
+        Chevron()
+      }
+      // Hiddify-style tappable Real URL-Test Ping badge
+      Row(
+        Modifier.height(34.dp)
+          .tap(999.dp, pressed = 0.95f, label = w.t("Ping")) { Client.fire("pingNow") }
+          .background(pingTint.copy(alpha = 0.12f), shape).insetShadow(shape, 0.dp, 0.dp, 1.dp, pingTint.copy(alpha = 0.5f))
+          .padding(horizontal = 13.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+      ) {
+        Box(Modifier.size(7.dp).background(pingTint, CircleShape))
+        CssText(pingText, style = baseText().css(12.5f, 700, pingTint, lineHeight = 1.2f), maxLines = 1)
+      }
+    }
+    // Compact active Anti-DPI mode & operator chip
+    val modeTag = when (s.settings.antiDpiMode) {
+      "smart" -> "AI"
+      "strong" -> w.t("Strong")
+      "standard" -> w.t("Standard")
+      "off" -> w.t("Off")
+      else -> w.t("Auto")
+    }
+    val opTag = s.operator?.label?.takeIf { it.isNotBlank() && it != "Default" }
+    val statusLine = if (opTag != null) "$modeTag · $opTag" else modeTag
+    CssText(statusLine, style = baseText().css(11.5f, 600, p.ink3, lineHeight = 1.2f), maxLines = 1)
+    // Hiddify-style Live Speed & Traffic Bar with Sparkline mini-graph
+    val stats = s.liveStats
+    if (s.settings.showSpeedBar && stats != null) {
+      LiveSpeedCard(stats)
+    }
+  }
+}
+
+private fun fmtSpeed(bps: Long): String = when {
+  bps >= 1024L * 1024L -> "%.1f MB/s".format(bps / (1024.0 * 1024.0))
+  bps >= 1024L -> "%d KB/s".format(bps / 1024L)
+  else -> "%d B/s".format(bps)
+}
+
+private fun fmtBytes(bytes: Long): String = when {
+  bytes >= 1024L * 1024L * 1024L -> "%.2f GB".format(bytes / (1024.0 * 1024.0 * 1024.0))
+  bytes >= 1024L * 1024L -> "%.1f MB".format(bytes / (1024.0 * 1024.0))
+  else -> "%d KB".format((bytes / 1024L).coerceAtLeast(0))
+}
+
+@Composable
+private fun LiveSpeedCard(stats: LiveStats) {
+  val p = LocalPalette.current
+  val w = LocalWords.current
+  val cardShape = RoundedCornerShape(16.dp)
+  val total = stats.rxTotal + stats.txTotal
+  val elapsedSec = ((System.currentTimeMillis() - stats.connectedAt) / 1000L).coerceAtLeast(0L)
+  val mins = (elapsedSec / 60L) % 60L
+  val hrs = elapsedSec / 3600L
+  val secs = elapsedSec % 60L
+  val timerText = if (hrs > 0) "%d:%02d:%02d".format(hrs, mins, secs) else "%02d:%02d".format(mins, secs)
+  Column(
+    Modifier.fillMaxWidth().widthIn(max = 420.dp)
+      .background(Color.White.copy(alpha = 0.045f), cardShape)
+      .insetShadow(cardShape, 0.dp, 0.dp, 1.dp, p.a1.copy(alpha = 0.25f))
+      .padding(horizontal = 14.dp, vertical = 10.dp),
+    verticalArrangement = Arrangement.spacedBy(6.dp),
   ) {
-    Ico(R.drawable.ic_shield, size = 16.dp, tint = tint)
-    CssText(word, style = baseText().css(12.5f, 650, p.ink2, lineHeight = 1.2f), maxLines = 1)
-    Chevron()
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+      CssText("↓ ${fmtSpeed(stats.rxBps)}", style = baseText().css(12.5f, 700, p.mint, lineHeight = 1.2f), maxLines = 1)
+      CssText("↑ ${fmtSpeed(stats.txBps)}", style = baseText().css(12.5f, 700, p.sky, lineHeight = 1.2f), maxLines = 1)
+      CssText(fmtBytes(total), style = baseText().css(12f, 600, p.ink2, lineHeight = 1.2f), maxLines = 1)
+      CssText(timerText, style = baseText().css(11.5f, 600, p.ink3, lineHeight = 1.2f), maxLines = 1)
+    }
+    if (stats.history.size >= 2) {
+      val lineColor = p.a1
+      Canvas(Modifier.fillMaxWidth().height(22.dp)) {
+        val maxV = (stats.history.maxOrNull() ?: 1L).coerceAtLeast(1024L).toFloat()
+        val path = Path()
+        val n = stats.history.size
+        val dx = size.width / (n - 1).coerceAtLeast(1)
+        stats.history.forEachIndexed { idx, v ->
+          val x = idx * dx
+          val y = size.height - ((v.toFloat() / maxV).coerceIn(0f, 1f) * (size.height - 4f)) - 2f
+          if (idx == 0) path.moveTo(x, y) else path.lineTo(x, y)
+        }
+        drawPath(path, color = lineColor.copy(alpha = 0.85f), style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
+      }
+    }
   }
 }
 

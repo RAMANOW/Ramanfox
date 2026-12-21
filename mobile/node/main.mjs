@@ -44,6 +44,7 @@ const ACTIONS = new Set([
   "setPostConnectCheck", "runNetworkCheck", "runDpiTest", "copyDiagnostics",
   "setTunnelWatchdog", "setAutoAccountSwitch", "setStartOnBoot",
   "scanCleanIps", "exportOperatorProfiles", "importOperatorProfiles", "copyWorkerScript",
+  "setTheme", "setShowSpeedBar", "setAutoCleanIp", "setCustomFragment", "applyRegionPreset", "pingNow", "clearLogs",
 ]);
 
 const app = new net.Socket({ fd: Number(process.argv[2]), readable: true, writable: true });

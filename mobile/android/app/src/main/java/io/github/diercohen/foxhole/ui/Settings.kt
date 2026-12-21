@@ -155,12 +155,19 @@ fun ColumnScope.Settings(s: State, nav: Nav) {
       )
     }
     s.motion?.let { m -> Group(i++, key) { ReduceMotion(m) } }
-    Group(i++, key) { AntiDpiSection(s) }
-    Group(i++, key) { OperatorSection(s) }
-    Group(i++, key) { FailoverSection(s) }
-    Group(i++, key) { StabilitySection(s) }
-    Group(i++, key) { PostConnectSection(s) }
-    Group(i++, key) { DiagnosticsSection(s) }
+    Group(i++, key) { RegionPresetSection(s) }
+    CollapsibleGroup(i++, key, R.drawable.ic_sliders, w.t("Appearance & Theme"), defaultOpen = false) { AppearanceSection(s) }
+    CollapsibleGroup(i++, key, R.drawable.ic_shield, w.t("Anti-DPI & Fragmentation"), defaultOpen = true) { AntiDpiSection(s) }
+    CollapsibleGroup(i++, key, R.drawable.ic_wifi, w.t("Operator profile"), defaultOpen = false) { OperatorSection(s) }
+    CollapsibleGroup(i++, key, R.drawable.ic_relay, w.t("Failover & Stability"), defaultOpen = false) {
+      FailoverSection(s)
+      StabilitySection(s)
+    }
+    CollapsibleGroup(i++, key, R.drawable.ic_bug, w.t("Diagnostics & Live Logs"), defaultOpen = false) {
+      PostConnectSection(s)
+      DiagnosticsSection(s)
+      LiveLogViewer()
+    }
     if (SHOW_NET && !tv) Group(i++, key) { Net(s) }
     val share = s.settings.share
     Group(i++, key, line = false, bottom = 0.dp) { AppsProxy(s) } // Raman Fox: off by default
@@ -251,6 +258,131 @@ private fun InfoBox(toneColor: Color, content: @Composable ColumnScope.() -> Uni
   )
 }
 
+private val REGION_PRESETS = listOf("ir", "ru", "cn", "free")
+private val THEMES = listOf("classic", "amoled", "ocean", "purple")
+
+/** Clean collapsible settings section so the Settings sheet stays tidy and fast to navigate. */
+@Composable
+private fun CollapsibleGroup(
+  index: Int,
+  key: Int,
+  icon: Int,
+  title: String,
+  defaultOpen: Boolean = false,
+  content: @Composable ColumnScope.() -> Unit,
+) {
+  var open by remember(key) { mutableStateOf(defaultOpen) }
+  val p = LocalPalette.current
+  Group(index, key) {
+    Row(
+      Modifier.fillMaxWidth().tap(10.dp, pressed = 0.98f, label = title) { open = !open }.padding(vertical = 2.dp),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+      IconLabel(icon, title)
+      CssText(if (open) "▴" else "▾", style = baseText().css(14f, 700, p.ink3, lineHeight = 1.2f))
+    }
+    if (open) {
+      Column(Modifier.fillMaxWidth().padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(10.dp), content = content)
+    }
+  }
+}
+
+/** Hiddify-style one-tap Region Presets (Iran, Russia, China, Free / Direct). */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ColumnScope.RegionPresetSection(s: State) {
+  val w = LocalWords.current
+  val cur = s.settings.regionPreset
+  IconLabel(R.drawable.ic_globe, w.t("Region preset"))
+  Hint(w.t("One-tap optimal Anti-DPI, Smart Split Tunneling, and stability preset for your country."))
+  val labels = mapOf(
+    "ir" to w.t("Iran"),
+    "ru" to w.t("Russia"),
+    "cn" to w.t("China"),
+    "free" to w.t("Free / Direct"),
+  )
+  FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    for (id in REGION_PRESETS) {
+      ChoiceChip(labels.getValue(id), picked = cur == id) { Client.fire("applyRegionPreset", id) }
+    }
+  }
+}
+
+/** Selectable color themes (Classic, AMOLED, Ocean, Midnight Purple) + Home live speed bar switch. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ColumnScope.AppearanceSection(s: State) {
+  val w = LocalWords.current
+  val theme = s.settings.theme
+  val labels = mapOf(
+    "classic" to w.t("Classic"),
+    "amoled" to w.t("AMOLED Black"),
+    "ocean" to w.t("Ocean"),
+    "purple" to w.t("Midnight Purple"),
+  )
+  Key(w.t("Color theme"))
+  FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    for (id in THEMES) {
+      ChoiceChip(labels.getValue(id), picked = theme == id) { Client.fire("setTheme", id) }
+    }
+  }
+  val bar = s.settings.showSpeedBar
+  SwitchLine(
+    { IconLabel(R.drawable.ic_bolt, w.t("Live speed bar on Home")) },
+    w.t("Show real-time download/upload speed, session traffic, and speed sparkline on Home."),
+    bar,
+    w.t("Live speed bar on Home"),
+  ) { Client.fire("setShowSpeedBar", !bar) }
+}
+
+/** Hiddify-style Live Log Viewer with level filter chips, refresh, copy, and clear. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ColumnScope.LiveLogViewer() {
+  val w = LocalWords.current
+  val p = LocalPalette.current
+  var filter by remember { mutableStateOf("all") }
+  var lines by remember { mutableStateOf<List<String>>(emptyList()) }
+  fun reload() {
+    Client.scope.launchCatching {
+      val res = Client.act("logs")
+      if (res is org.json.JSONArray) {
+        lines = List(res.length()) { res.optString(it) }
+      }
+    }
+  }
+  LaunchedEffect(Unit) { reload() }
+  Key(w.t("Live logs"), Modifier.padding(top = 6.dp))
+  val filters = listOf("all" to w.t("All"), "dpi" to w.t("Anti-DPI"), "err" to w.t("Errors"))
+  FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    for ((id, lbl) in filters) ChoiceChip(lbl, picked = filter == id) { filter = id }
+  }
+  val shown = remember(lines, filter) {
+    lines.filter { l ->
+      when (filter) {
+        "dpi" -> l.contains("anti-dpi", true) || l.contains("smart-ai", true) || l.contains("fragment", true) || l.contains("clean-ip", true) || l.contains("dpi", true) || l.contains("ping:", true)
+        "err" -> l.contains("error", true) || l.contains("fail", true) || l.contains("blocked", true) || l.contains("watchdog", true)
+        else -> true
+      }
+    }.takeLast(35)
+  }
+  InfoBox(p.ink3) {
+    val text = if (shown.isEmpty()) w.t("No matching log entries.") else shown.joinToString("\n")
+    CssText(text, style = baseText().css(11f, 400, p.ink2, lineHeight = 1.35f).copy(fontFamily = Mono), maxLines = 18)
+  }
+  RowBtns {
+    Btn(w.t("Refresh"), icon = R.drawable.ic_refresh) { reload() }
+    Btn(w.t("Copy logs"), icon = R.drawable.ic_copy) { Client.fire("copyLogs") }
+    Btn(w.t("Clear logs"), icon = R.drawable.ic_close) {
+      Client.scope.launchCatching {
+        Client.act("clearLogs")
+        lines = emptyList()
+      }
+    }
+  }
+}
+
 private val ANTI_DPI_MODES = listOf("smart", "auto", "standard", "strong", "off")
 private val FRAG_STRATEGIES = listOf("auto", "tlshello", "tlshello-sni-split", "tlshello-ch-split", "tlshello-stealth", "tlshello-padded", "tlshello-stealth-padded", "tcp")
 private val OPERATOR_CHOICES = listOf("auto", "irancell", "mci", "rightel", "shatel", "tci", "mobinnet")
@@ -320,6 +452,23 @@ private fun ColumnScope.AntiDpiSection(s: State) {
         ChoiceChip(strategyLabel(id, w), picked = strategy == id) { Client.fire("setFragmentStrategy", id) }
       }
     }
+    var fragLen by remember(s.settings.customFragLength) { mutableStateOf(s.settings.customFragLength) }
+    var fragIv by remember(s.settings.customFragInterval) { mutableStateOf(s.settings.customFragInterval) }
+    Key(w.t("Custom TLS fragment (optional)"), Modifier.padding(top = 6.dp))
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+      TextBox(fragLen, { fragLen = it }, w.t("Length (e.g. 10-40)"), Modifier.weight(1f), latin = true)
+      TextBox(fragIv, { fragIv = it }, w.t("Interval ms (5-15)"), Modifier.weight(1f), latin = true)
+    }
+    RowBtns {
+      Btn(w.t("Apply custom"), icon = R.drawable.ic_check) { Client.fire("setCustomFragment", fragLen, fragIv) }
+      if (s.settings.customFragLength.isNotEmpty() || s.settings.customFragInterval.isNotEmpty()) {
+        Btn(w.t("Clear"), icon = R.drawable.ic_close) {
+          fragLen = ""
+          fragIv = ""
+          Client.fire("setCustomFragment", "", "")
+        }
+      }
+    }
   }
 }
 
@@ -361,6 +510,13 @@ private fun ColumnScope.OperatorSection(s: State) {
     Btn(w.t("Export profiles"), icon = R.drawable.ic_share) { Client.fire("exportOperatorProfiles") }
     Btn(w.t("Import profiles"), icon = R.drawable.ic_copy) { Client.fire("importOperatorProfiles") }
   }
+  val autoClean = s.settings.autoCleanIp
+  SwitchLine(
+    { IconLabel(R.drawable.ic_bolt, w.t("Auto-scan Clean IPs")) },
+    w.t("Automatically scan for faster Fastly, Google, and Cloudflare IPs when switching networks."),
+    autoClean,
+    w.t("Auto-scan Clean IPs"),
+  ) { Client.fire("setAutoCleanIp", !autoClean) }
 }
 
 /** Auto-failover toggle and preferred route order (Direct, Relay, Domain Fronting). */

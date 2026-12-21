@@ -59,3 +59,8 @@ export function logStream(name: string, stream: NodeJS.ReadableStream): void {
     }
   });
 }
+
+/** Clears the in-memory log buffer (Settings → Live Log Viewer). */
+export function clearLog(): void {
+  logLines.length = 0;
+}
