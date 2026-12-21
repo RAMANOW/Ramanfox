@@ -1,17 +1,18 @@
 {
-  "name": "foxhole-vpn",
+  "name": "ramanfox",
   "version": "2.4.2",
   "description": "Free system-wide VPN for Linux, macOS and Windows using Firefox's built-in VPN (IP Protection): SOCKS5/HTTP proxy + TUN routing, in a terminal UI (unofficial)",
-  "homepage": "https://github.com/Diercohen/foxhole-vpn#readme",
+  "homepage": "https://github.com/RAMANOW/Ramanfox#readme",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/Diercohen/foxhole-vpn.git"
+    "url": "git+https://github.com/RAMANOW/Ramanfox.git"
   },
   "bugs": {
-    "url": "https://github.com/Diercohen/foxhole-vpn/issues"
+    "url": "https://github.com/RAMANOW/Ramanfox/issues"
   },
   "type": "module",
   "bin": {
+    "ramanfox": "dist/cli.js",
     "foxhole": "dist/cli.js",
     "foxhole-vpn": "dist/cli.js"
   },

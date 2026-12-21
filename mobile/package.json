@@ -1,7 +1,7 @@
 {
-  "name": "foxhole-mobile",
+  "name": "ramanfox-mobile",
   "private": true,
-  "description": "Foxhole for Android, phones and TVs: native screens (Kotlin, Compose) over the desktop app's core, in Node",
+  "description": "Raman Fox for Android, phones and TVs: native screens (Kotlin, Compose) over the desktop app core, in Node",
   "scripts": {
     "prepare-android": "node scripts/prepare.mjs",
     "build": "node scripts/prepare.mjs && cd android && ./gradlew assembleRelease"
