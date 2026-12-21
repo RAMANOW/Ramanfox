@@ -331,6 +331,10 @@ export async function udpAssociate(client: net.Socket, conn: Conn, pastTun: Past
     const ip = net.isIP(d.host) ? d.host : undefined;
     const name = ip ? nameOf(ip) : d.host;
     if (blocked(name, ip)) return; // Shield: dropped (QUIC's browser then asks over TCP, refused there too)
+    if (d.port === 53 && vpnDns) {
+      // Raman Fox: intercept EVERY UDP:53 query before split routing so DNS can never leak direct
+      return void vpnDns(d.data).then((a) => a && toClient(d.host, d.port, a), () => {});
+    }
     const via = route(name, ip);
     if (via === "direct") {
       let how: ReturnType<PastTun> | null = null; // asked once: on macOS it routes the address around the tun
@@ -347,11 +351,6 @@ export async function udpAssociate(client: net.Socket, conn: Conn, pastTun: Past
       };
       flows.set(key, f);
       return f.send(d.data);
-    }
-    if (d.port === 53 && vpnDns) {
-      // Raman Fox: DNS to a server of the app's own: the VPN takes no UDP to 53, so it's asked over HTTPS through it
-      // (each question on its own: no flow kept), never the network's DNS
-      return void vpnDns(d.data).then((a) => a && toClient(d.host, d.port, a), () => {});
     }
     if (!udpPortOk(d.port)) {
       // QUIC (browsers then use TCP) or a port the VPN refused lately: dropped, and looked at again after a while.

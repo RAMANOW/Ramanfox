@@ -530,6 +530,10 @@ async function isGithubSsh(target: Target): Promise<boolean> {
 // tunneling's "Notifications around the VPN" (pushAround, below), or a rule that sends mtalk.google.com direct, keeps
 // that connection on its own port, around the VPN, where nothing closes it.
 const PUSH_PORTS: ReadonlySet<number> = new Set([5228, 5229, 5230]);
+// Meta Muse / Meta AI real-time MQTT-over-TLS (8883) and XMPP chat (5222) also listen on 443; Fastly forbids 8883/5222
+const ALT_TLS_PORTS: ReadonlySet<number> = new Set([8883, 5222]);
+// Sensitive AI & Meta domains that must NEVER be probed directly from a censored IP (avoids geo-flagging & Save Data stalls)
+const NO_DIRECT_PROBE = /(^|\.)(meta\.ai|muse\.ai|meta\.com|facebook\.com|fbcdn\.net|fbsbx\.com|instagram\.com|cdninstagram\.com|whatsapp\.net|whatsapp\.com|threads\.net|openai\.com|chatgpt\.com|anthropic\.com|claude\.ai)$/i;
 
 /** Opens the VPN tunnel to `target`, or null (with a warning) if it can't. */
 async function dial(conn: Connection, target: Target): Promise<tls.TLSSocket | null> {
@@ -539,7 +543,7 @@ async function dial(conn: Connection, target: Target): Promise<tls.TLSSocket | n
   // back through the tun. Dialing again would loop, a new connection each turn.
   if (target.host === server.ip) return null;
   if (await isGithubSsh(target)) target = GITHUB_SSH;
-  else if (PUSH_PORTS.has(target.port)) target = { host: target.host, port: 443 };
+  else if (PUSH_PORTS.has(target.port) || (ALT_TLS_PORTS.has(target.port) && NO_DIRECT_PROBE.test(target.host))) target = { host: target.host, port: 443 };
   for (let again = true; ; again = false) {
     let pass;
     try {
@@ -841,7 +845,8 @@ async function open(conn: Connection, target: Target, name?: string, app?: strin
   const dnsPort = (target.port === 53 || target.port === 853) && vpnDnsOn();
   // Fastly refuses port 853 (DoT); refusing it cleanly makes Android Private DNS fall back to the VPN's own DNS (mapdns)
   if (target.port === 853 && vpnDnsOn() && !conn.relay) return null;
-  const via = dnsPort || (site && OWN_HOSTS.has(site.toLowerCase())) ? "vpn" : route(site, ip, app);
+  const forceVpn = dnsPort || (site && (OWN_HOSTS.has(site.toLowerCase()) || NO_DIRECT_PROBE.test(site)));
+  const via = forceVpn ? "vpn" : route(site, ip, app);
   if (via === "probe") return probe(conn, target, site, hello);
   if (via === "vpn" && hello?.length && PUSH_PORTS.has(target.port) && pushOn()) return pushAround(conn, target, site, hello);
   // Direct where it can be. macOS global mode: a direct site goes around the tun by its DNS answer (relay.ts), but some
@@ -953,21 +958,24 @@ export function closeDoh(): void {
   doh = null;
 }
 
+const VPN_DOH_HOSTS = [DOH_HOST, "dns.quad9.net", "dns.google"];
+let vpnDohIdx = 0;
 let doh: { server: string; session?: http2.ClientHttp2Session; ready: Promise<http2.ClientHttp2Session | null> } | null = null;
 
-/** The HTTP/2 connection to DOH_HOST through the VPN tunnel, a new one if there's none (or only one by another server). */
+/** The HTTP/2 connection to the active DoH host through the VPN tunnel, failing over across Cloudflare/Quad9/Google on error. */
 function dohSession(conn: Connection): Promise<http2.ClientHttp2Session | null> {
   const server = conn.server ? `${conn.server.hostname} ${conn.server.ip ?? ""} ${conn.server.port}` : "";
   if (doh && doh.server === server && !doh.session?.closed && !doh.session?.destroyed) return doh.ready;
   doh?.session?.destroy();
+  const dohHost = VPN_DOH_HOSTS[vpnDohIdx % VPN_DOH_HOSTS.length];
   const mine: NonNullable<typeof doh> = {
     server,
-    ready: dial(conn, { host: DOH_HOST, port: 443 }).then(
+    ready: dial(conn, { host: dohHost, port: 443 }).then(
       (up) =>
         up &&
         new Promise<http2.ClientHttp2Session | null>((resolve) => {
-          const session = (mine.session = http2.connect(`https://${DOH_HOST}`, {
-            createConnection: () => tls.connect({ socket: up, servername: DOH_HOST, ALPNProtocols: ["h2"] }),
+          const session = (mine.session = http2.connect(`https://${dohHost}`, {
+            createConnection: () => tls.connect({ socket: up, servername: dohHost, ALPNProtocols: ["h2"] }),
           }));
           const gone = () => {
             if (doh === mine) doh = null;
@@ -1018,12 +1026,14 @@ async function dohAsk(conn: Connection, path: string, body: Buffer | null, type:
   });
   if (got !== "lost") return got;
   if (doh?.session === session) (doh = null), session.destroy();
+  if (again) vpnDohIdx++;
   return again ? dohAsk(conn, path, body, type, false) : null;
 }
 
 /** Save data: `target` direct if it opens that way with `hello`, else through the VPN. Sends `hello` either way. */
 async function probe(conn: Connection, target: Target, site: string | undefined, hello?: Buffer | null): Promise<net.Socket | null> {
-  const viaVpn = async () => sent(await dial(conn, target), site ?? target.host, "vpn", hello);
+  const vpnTarget = net.isIP(target.host) && site && !net.isIP(site) ? { host: site, port: target.port } : target;
+  const viaVpn = async () => sent(await dial(conn, vpnTarget), site ?? target.host, "vpn", hello);
   if (!hello?.length) return viaVpn(); // nothing to try it with: not the web
   // macOS global mode takes a direct address around the tun for every app till it ends: with it would go whatever
   // shares it (a CDN's), blocked sites too, past the proxy. So nothing is tried there.
