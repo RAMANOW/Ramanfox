@@ -703,7 +703,7 @@ export async function knockServer(server: Upstream, ms = KNOCK_MS): Promise<numb
 
 // foxhole's own lookups and exit-IP check always use the VPN: global mode's DNS rides on the one,
 // the TUI's "ip" row on the other.
-export const OWN_HOSTS = new Set([DOH_HOST, IP_HOST, TRACE_HOST]);
+export const OWN_HOSTS = new Set([DOH_HOST, "dns.quad9.net", "dns.google", IP_HOST, TRACE_HOST]);
 
 // Global mode: direct connections leave from the uplink's address, or the tun would take them.
 // directOk: they really do (a probe says so); until then, and if not, they use the VPN.
@@ -839,6 +839,8 @@ async function open(conn: Connection, target: Target, name?: string, app?: strin
   const site = name ?? (ip ? nameOf(ip) : target.host);
   if (blocked(site, ip)) return null; // Shield: no warning, nothing counted
   const dnsPort = (target.port === 53 || target.port === 853) && vpnDnsOn();
+  // Fastly refuses port 853 (DoT); refusing it cleanly makes Android Private DNS fall back to the VPN's own DNS (mapdns)
+  if (target.port === 853 && vpnDnsOn() && !conn.relay) return null;
   const via = dnsPort || (site && OWN_HOSTS.has(site.toLowerCase())) ? "vpn" : route(site, ip, app);
   if (via === "probe") return probe(conn, target, site, hello);
   if (via === "vpn" && hello?.length && PUSH_PORTS.has(target.port) && pushOn()) return pushAround(conn, target, site, hello);
@@ -848,7 +850,10 @@ async function open(conn: Connection, target: Target, name?: string, app?: strin
   // ponytail: macOS routes by address, not app: from then on every app's connections to that address go around the
   // tun too, till global mode ends. Per-app routing without that needs a Network Extension.
   const direct = via === "direct" && (directOk || (!!ip && !!pinDirect && !!(await pastTun(ip))));
-  return sent(direct ? await dialDirect(target) : await dial(conn, target), site ?? target.host, direct ? "direct" : "vpn", hello);
+  // When dialing through the VPN by raw IP (e.g. Meta AI / Muse / Proxygen / cached IPs), prefer the sniffed SNI/Host
+  // domain name so Fastly never rejects the connection with destination_ip_prohibited.
+  const vpnTarget = !direct && ip && site && !net.isIP(site) ? { host: site, port: target.port } : target;
+  return sent(direct ? await dialDirect(target) : await dial(conn, vpnTarget), site ?? target.host, direct ? "direct" : "vpn", hello);
 }
 
 /** Where each upstream connection goes, for its data's count by site (traffic.ts), which splice starts. */
@@ -1442,6 +1447,31 @@ function basicLogin(lines: string[]): ProxyLogin | null {
   return i < 0 ? null : { username: s.slice(0, i), password: s.slice(i + 1) };
 }
 
+/** Answers RFC 1035 DNS-over-TCP queries (2-byte length prefix) via DoH inside the VPN tunnel so port 53 never leaks or fails. */
+function serveTcpDns(socket: net.Socket, conn: Connection): void {
+  let buf = Buffer.alloc(0);
+  const timer = setTimeout(() => socket.destroy(), 15_000);
+  timer.unref?.();
+  socket.once("close", () => clearTimeout(timer));
+  socket.on("data", (d: Buffer) => {
+    buf = Buffer.concat([buf, d]);
+    while (buf.length >= 2) {
+      const len = buf.readUInt16BE(0);
+      if (len < 12 || len > 4096) return void socket.destroy();
+      if (buf.length < 2 + len) return;
+      const query = buf.subarray(2, 2 + len);
+      buf = buf.subarray(2 + len);
+      void vpnDns(conn, query).then((ans) => {
+        if (!ans || socket.destroyed) return;
+        const frame = Buffer.allocUnsafe(2 + ans.length);
+        frame.writeUInt16BE(ans.length, 0);
+        ans.copy(frame, 2);
+        socket.write(frame);
+      });
+    }
+  });
+}
+
 async function handleClient(socket: net.Socket, conn: Connection, login: ProxyLogin | null): Promise<void> {
   socket.on("error", () => socket.destroy());
   const first = await nextChunk(socket);
@@ -1469,6 +1499,11 @@ async function handleSocks(socket: net.Socket, conn: Connection, greeting: Buffe
     replySuccess(socket); // the first bytes, which say where it goes, come only after
     return relayOpen(conn, socket, target, Buffer.alloc(0));
   }
+  // DNS-over-TCP (port 53): Fastly forbids port 53, so answer it directly via DoH over the VPN tunnel (zero DNS leak).
+  if (target.port === 53 && vpnDnsOn()) {
+    replySuccess(socket);
+    return serveTcpDns(socket, conn);
+  }
   // tun2socks (global mode) gives only an address. When rules need the site's name, the client's first
   // bytes have it, exactly even on a CDN address many sites share: a TLS SNI, an HTTP Host. They come
   // only after the reply, so it goes first.
@@ -1476,10 +1511,12 @@ async function handleSocks(socket: net.Socket, conn: Connection, greeting: Buffe
   let hello: Buffer | null = null;
   let name: string | undefined;
   // Saving data, every site's first bytes are read so too: they try the direct way (probe). Shield needs names as well,
-  // and its YouTube switch YouTube's, to take it over.
+  // and its YouTube switch YouTube's, to take it over. Also sniff SNI on any public raw IP (Meta AI / Muse / Proxygen)
+  // so Fastly receives the domain name instead of rejecting raw IPs with destination_ip_prohibited.
   const yt = target.port === 443 && youtubeHere(socket);
-  const web = target.port === 443 || target.port === 80;
-  if (web && (((net.isIP(target.host) || probeOn()) && (splitOn() || blockerOn() || yt)) || (yt && TAKEN_OVER.has(target.host)))) {
+  const web = WEB_PORTS.has(target.port);
+  const publicIp = !!net.isIP(target.host) && !LOCAL.test(target.host);
+  if (web && (publicIp || ((net.isIP(target.host) || probeOn()) && (splitOn() || blockerOn() || yt)) || (yt && TAKEN_OVER.has(target.host)))) {
     replySuccess(socket);
     hello = await firstBytes(socket);
     if (socket.destroyed) return;

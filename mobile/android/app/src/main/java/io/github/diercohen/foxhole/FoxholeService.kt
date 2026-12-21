@@ -85,7 +85,6 @@ class FoxholeService : VpnService() {
         .addAddress("fc00::1", 128) // IPv6 into the tunnel too, or it would go around the VPN
         .addRoute("::", 0)
         .addDnsServer("198.18.0.2") // the tunnel's DNS (mapdns): names go to the proxy as names
-        .addDnsServer("fc00::2") // capture IPv6 DNS inside the tunnel too so carrier IPv6 DNS never leaks
         .setConfigureIntent(openApp())
       // the proxy's own connections go out to the VPN servers, or direct: this app is never in it
       // (none of `only` installed: everything in, everything else's way, direct, done by the proxy)
