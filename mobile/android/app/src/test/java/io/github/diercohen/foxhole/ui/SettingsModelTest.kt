@@ -247,4 +247,33 @@ class SettingsModelTest {
     assertEquals(110, s.speedTest?.history?.get(0)?.pingMs)
     assertEquals(5500000L, s.speedTest?.history?.get(0)?.bytesUsed)
   }
+
+  @Test
+  fun parsesV260IranEmergencyBrowserTlsAndShadowsocksPlugins() {
+    val json = """
+      {
+        "version": "2.6.0",
+        "settings": {
+          "share": false, "port": 1080, "username": "", "password": "",
+          "regionPreset": "ir-strict",
+          "antiDpiMode": "strong",
+          "fragmentStrategy": "tlshello-iran2026",
+          "browserTls": false,
+          "outboundMode": "chain",
+          "shadowsocks": {
+            "host": "188.114.96.3", "port": 443, "method": "chacha20-ietf-poly1305", "name": "CF-WS", "set": true,
+            "plugin": "v2ray-ws", "pluginHost": "cdn.example.com", "pluginPath": "/ws", "pluginTls": true
+          }
+        }
+      }
+    """.trimIndent()
+    val s = State.parse(org.json.JSONObject(json))
+    assertEquals("ir-strict", s.settings.regionPreset)
+    assertEquals("tlshello-iran2026", s.settings.fragmentStrategy)
+    assertFalse(s.settings.browserTls)
+    assertEquals("v2ray-ws", s.settings.shadowsocks?.plugin)
+    assertEquals("cdn.example.com", s.settings.shadowsocks?.pluginHost)
+    assertEquals("/ws", s.settings.shadowsocks?.pluginPath)
+    assertTrue(s.settings.shadowsocks?.pluginTls == true)
+  }
 }

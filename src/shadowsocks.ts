@@ -7,7 +7,9 @@ import { createCipheriv, createDecipheriv, createHash, hkdfSync, randomBytes, ti
 import dgram from "node:dgram";
 import net from "node:net";
 import { Duplex } from "node:stream";
-import type { ShadowsocksConfig } from "./settings.js";
+import { connectFragmentedTls, currentFragment } from "./fragment.js";
+import { cleanIpFor } from "./netprofile.js";
+import type { ShadowsocksConfig, SsPluginMode } from "./settings.js";
 
 export type SsCipherMethod =
   | "aes-128-gcm"
@@ -303,16 +305,63 @@ function decodeBase64Flexible(s: string): string {
   return Buffer.from(clean + pad, "base64").toString("utf8");
 }
 
+/** Parses a SIP003 `plugin=...` query parameter into pure-TS transport camouflage settings; returns `{ ok: false }` for unsupported plugins. Pure. */
+export function parseSsPluginParam(
+  pluginParam: string | null | undefined,
+  defaultHost: string,
+): { ok: true; plugin?: SsPluginMode; pluginHost?: string; pluginPath?: string; pluginTls?: boolean } | { ok: false } {
+  if (!pluginParam || !pluginParam.trim()) return { ok: true };
+  const parts = pluginParam.split(";").map((s) => s.trim()).filter(Boolean);
+  if (parts.length === 0) return { ok: true };
+  const bin = parts[0].toLowerCase().replace(/\.exe$/i, "");
+  const kv: Record<string, string> = {};
+  const flags = new Set<string>();
+  for (const part of parts.slice(1)) {
+    const eq = part.indexOf("=");
+    if (eq > 0) kv[part.slice(0, eq).trim().toLowerCase()] = part.slice(eq + 1).trim();
+    else flags.add(part.toLowerCase());
+  }
+
+  if (bin === "obfs-local" || bin === "simple-obfs" || bin === "obfs") {
+    const obfs = (kv.obfs || "").toLowerCase();
+    if (obfs !== "http") return { ok: false };
+    const pluginHost = kv["obfs-host"] || kv.host || defaultHost;
+    return { ok: true, plugin: "obfs-http", ...(pluginHost ? { pluginHost } : {}) };
+  }
+
+  if (bin === "v2ray-plugin" || bin === "xray-plugin" || bin === "v2ray" || bin === "ws" || bin === "websocket") {
+    const mode = (kv.mode || "websocket").toLowerCase();
+    if (mode !== "websocket" && mode !== "ws") return { ok: false };
+    if (kv.mux && kv.mux !== "0" && kv.mux.toLowerCase() !== "false") return { ok: false };
+    const pluginTls = flags.has("tls") || kv.tls === "1" || kv.tls?.toLowerCase() === "true";
+    const pluginHost = kv.host || kv.sni || defaultHost;
+    const rawPath = kv.path || "/";
+    const pluginPath = rawPath.startsWith("/") ? rawPath : `/${rawPath}`;
+    return {
+      ok: true,
+      plugin: "v2ray-ws",
+      ...(pluginHost ? { pluginHost } : {}),
+      pluginPath,
+      ...(pluginTls ? { pluginTls: true } : {}),
+    };
+  }
+
+  return { ok: false };
+}
+
 /**
- * Parses a Shadowsocks `ss://` link (SIP002, SIP022, or legacy base64) into a validated `ShadowsocksConfig`.
- * Returns null if malformed or using an unsupported cipher. Pure.
+ * Parses a Shadowsocks `ss://` link (SIP002, SIP022, SIP003 obfs-http / v2ray-plugin WS+TLS, or legacy base64) into a validated `ShadowsocksConfig`.
+ * Returns null if malformed or using an unsupported cipher/plugin. Pure.
  */
 export function parseSsUri(raw: string): ShadowsocksConfig | null {
   const text = raw.trim();
   if (!/^ss:\/\//i.test(text)) return null;
   const hashIdx = text.indexOf("#");
   const name = hashIdx >= 0 ? decodeURIComponentSafe(text.slice(hashIdx + 1)).trim().slice(0, 80) : undefined;
-  const body = (hashIdx >= 0 ? text.slice(5, hashIdx) : text.slice(5)).split("?")[0];
+  const withoutHash = hashIdx >= 0 ? text.slice(5, hashIdx) : text.slice(5);
+  const qIdx = withoutHash.indexOf("?");
+  const body = qIdx >= 0 ? withoutHash.slice(0, qIdx) : withoutHash;
+  const query = qIdx >= 0 ? withoutHash.slice(qIdx + 1) : "";
   if (!body) return null;
 
   let method = "";
@@ -360,7 +409,21 @@ export function parseSsUri(raw: string): ShadowsocksConfig | null {
   } catch {
     return null;
   }
-  return { host, port, method, password, ...(name ? { name } : {}) };
+  const pluginParam = query ? new URLSearchParams(query).get("plugin") : null;
+  const parsedPlugin = parseSsPluginParam(pluginParam, host);
+  if (!parsedPlugin.ok) return null;
+
+  return {
+    host,
+    port,
+    method,
+    password,
+    ...(name ? { name } : {}),
+    ...(parsedPlugin.plugin ? { plugin: parsedPlugin.plugin } : {}),
+    ...(parsedPlugin.pluginHost ? { pluginHost: parsedPlugin.pluginHost } : {}),
+    ...(parsedPlugin.pluginPath ? { pluginPath: parsedPlugin.pluginPath } : {}),
+    ...(parsedPlugin.pluginTls ? { pluginTls: true } : {}),
+  };
 }
 
 function decodeURIComponentSafe(s: string): string {
@@ -386,7 +449,7 @@ function splitHostPort(hp: string): { host: string; port: string } | null {
 // ── Shadowsocks TCP Duplex Stream (AEAD + SIP022) ───────────────────────────────────────────────────────────────
 
 export class ShadowsocksTcpStream extends Duplex {
-  readonly #raw: net.Socket;
+  readonly #raw: Duplex;
   readonly #method: SsCipherMethod;
   readonly #spec: CipherSpec;
   readonly #masterKey: Buffer;
@@ -408,7 +471,7 @@ export class ShadowsocksTcpStream extends Duplex {
   #rxNextLen = 0;
 
   constructor(
-    raw: net.Socket,
+    raw: Duplex,
     cfg: ShadowsocksConfig,
     target: { host: string; port: number },
     opts: { saltFilter?: SaltFilter; nowSec?: () => number } = {},
@@ -586,13 +649,330 @@ export class ShadowsocksTcpStream extends Duplex {
   }
 }
 
+// ── Pure-TS SIP003 Camouflage Transports (simple-obfs HTTP & v2ray-plugin WebSocket+TLS) ────────────────────────
+
+/**
+ * Pure-TS `simple-obfs` / `obfs-local` (`obfs=http`) client stream wrapper.
+ * Disguises the initial high-entropy Shadowsocks salt+header inside a standard HTTP/1.1 Upgrade request
+ * and strips the server's HTTP response header before passing raw stream bytes through.
+ */
+export class ObfsHttpDuplex extends Duplex {
+  readonly #raw: Duplex;
+  readonly #host: string;
+  #txFirst = true;
+  #rxStripped = false;
+  #rxHeaderBuf: Buffer = Buffer.alloc(0);
+
+  constructor(raw: Duplex, obfsHost: string) {
+    super();
+    this.#raw = raw;
+    this.#host = obfsHost.replace(/[\r\n]/g, "") || "www.cloudflare.com";
+
+    raw.on("data", (chunk: Buffer) => this.#onData(chunk));
+    raw.on("end", () => {
+      if (!this.destroyed) this.push(null);
+    });
+    raw.on("error", (err: Error) => {
+      if (!this.destroyed) this.destroy(err);
+    });
+    raw.on("close", () => {
+      if (!this.destroyed) this.destroy();
+    });
+  }
+
+  #onData(chunk: Buffer): void {
+    if (this.destroyed) return;
+    if (this.#rxStripped) {
+      if (!this.push(chunk)) this.#raw.pause();
+      return;
+    }
+    this.#rxHeaderBuf = Buffer.concat([this.#rxHeaderBuf, chunk]);
+    const idx = this.#rxHeaderBuf.indexOf("\r\n\r\n");
+    if (idx < 0) {
+      if (this.#rxHeaderBuf.length > 16384) this.destroy(new Error("obfs-http response header too large"));
+      return;
+    }
+    this.#rxStripped = true;
+    const rest = this.#rxHeaderBuf.subarray(idx + 4);
+    this.#rxHeaderBuf = Buffer.alloc(0);
+    if (rest.length > 0 && !this.push(rest)) this.#raw.pause();
+  }
+
+  override _read(): void {
+    if (!this.#raw.destroyed) this.#raw.resume();
+  }
+
+  override _write(chunk: Buffer | string, encoding: BufferEncoding, callback: (error?: Error | null) => void): void {
+    if (this.destroyed || this.#raw.destroyed) return callback(new Error("obfs-http stream closed"));
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, encoding);
+    if (!this.#txFirst) {
+      this.#raw.write(buf, callback);
+      return;
+    }
+    this.#txFirst = false;
+    const key = randomBytes(16).toString("base64");
+    const reqHead = Buffer.from(
+      `GET / HTTP/1.1\r\nHost: ${this.#host}\r\nUser-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: ${key}\r\nContent-Length: ${buf.length}\r\n\r\n`,
+      "latin1",
+    );
+    this.#raw.write(Buffer.concat([reqHead, buf]), callback);
+  }
+
+  override _final(callback: (error?: Error | null) => void): void {
+    this.#raw.end(callback);
+  }
+
+  override _destroy(error: Error | null, callback: (error?: Error | null) => void): void {
+    if (!this.#raw.destroyed) this.#raw.destroy(error ?? undefined);
+    callback(error);
+  }
+}
+
+const WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+const WS_MAX_FRAME = 32768;
+
+/** Encodes one RFC 6455 masked client WebSocket frame (default opcode 0x02 binary). Pure given `mask`. */
+export function encodeWsClientFrame(payload: Buffer, opcode = 0x02, mask: Buffer = randomBytes(4)): Buffer {
+  const len = payload.length;
+  let head: Buffer;
+  if (len < 126) {
+    head = Buffer.from([0x80 | (opcode & 0x0f), 0x80 | len]);
+  } else if (len < 65536) {
+    head = Buffer.allocUnsafe(4);
+    head[0] = 0x80 | (opcode & 0x0f);
+    head[1] = 0x80 | 126;
+    head.writeUInt16BE(len, 2);
+  } else {
+    head = Buffer.allocUnsafe(10);
+    head[0] = 0x80 | (opcode & 0x0f);
+    head[1] = 0x80 | 127;
+    head.writeBigUInt64BE(BigInt(len), 2);
+  }
+  const masked = Buffer.allocUnsafe(len);
+  for (let i = 0; i < len; i++) masked[i] = payload[i] ^ mask[i & 3];
+  return Buffer.concat([head, mask.subarray(0, 4), masked]);
+}
+
+/**
+ * Pure-TS RFC 6455 WebSocket binary stream Duplex (`v2ray-plugin` / `xray-plugin` `mux=0` compatible).
+ */
+export class WebSocketStreamDuplex extends Duplex {
+  readonly #raw: Duplex;
+  #rxBuf: Buffer = Buffer.alloc(0);
+
+  constructor(raw: Duplex, initialLeftover?: Buffer) {
+    super();
+    this.#raw = raw;
+    raw.on("data", (chunk: Buffer) => this.#onData(chunk));
+    raw.on("end", () => {
+      if (!this.destroyed) this.push(null);
+    });
+    raw.on("error", (err: Error) => {
+      if (!this.destroyed) this.destroy(err);
+    });
+    raw.on("close", () => {
+      if (!this.destroyed) this.destroy();
+    });
+    if (initialLeftover && initialLeftover.length > 0) {
+      queueMicrotask(() => this.#onData(initialLeftover));
+    }
+  }
+
+  #onData(chunk: Buffer): void {
+    if (this.destroyed) return;
+    this.#rxBuf = this.#rxBuf.length === 0 ? chunk : Buffer.concat([this.#rxBuf, chunk]);
+
+    while (this.#rxBuf.length >= 2 && !this.destroyed) {
+      const b0 = this.#rxBuf[0];
+      const b1 = this.#rxBuf[1];
+      const opcode = b0 & 0x0f;
+      const isMasked = (b1 & 0x80) !== 0;
+      let payloadLen = b1 & 0x7f;
+      let off = 2;
+
+      if (payloadLen === 126) {
+        if (this.#rxBuf.length < 4) return;
+        payloadLen = this.#rxBuf.readUInt16BE(2);
+        off = 4;
+      } else if (payloadLen === 127) {
+        if (this.#rxBuf.length < 10) return;
+        const big = this.#rxBuf.readBigUInt64BE(2);
+        if (big > 16n * 1024n * 1024n) {
+          this.destroy(new Error("WebSocket frame exceeds 16 MiB safety cap"));
+          return;
+        }
+        payloadLen = Number(big);
+        off = 10;
+      }
+
+      const maskOff = off;
+      if (isMasked) off += 4;
+      if (this.#rxBuf.length < off + payloadLen) return;
+
+      let payload = Buffer.from(this.#rxBuf.subarray(off, off + payloadLen));
+      if (isMasked) {
+        for (let i = 0; i < payloadLen; i++) payload[i] ^= this.#rxBuf[maskOff + (i & 3)];
+      }
+      this.#rxBuf = this.#rxBuf.subarray(off + payloadLen);
+
+      if (opcode === 0x02 || opcode === 0x01 || opcode === 0x00) {
+        if (payload.length > 0 && !this.push(payload)) this.#raw.pause();
+      } else if (opcode === 0x09) {
+        // Ping -> Pong
+        if (!this.#raw.destroyed) this.#raw.write(encodeWsClientFrame(payload, 0x0a));
+      } else if (opcode === 0x08) {
+        // Close
+        this.push(null);
+        this.#raw.end();
+        return;
+      }
+    }
+  }
+
+  override _read(): void {
+    if (!this.#raw.destroyed) this.#raw.resume();
+  }
+
+  override _write(chunk: Buffer | string, encoding: BufferEncoding, callback: (error?: Error | null) => void): void {
+    if (this.destroyed || this.#raw.destroyed) return callback(new Error("WebSocket stream closed"));
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, encoding);
+    const frames: Buffer[] = [];
+    for (let p = 0; p < buf.length; p += WS_MAX_FRAME) {
+      frames.push(encodeWsClientFrame(buf.subarray(p, Math.min(buf.length, p + WS_MAX_FRAME)), 0x02));
+    }
+    this.#raw.write(frames.length === 1 ? frames[0] : Buffer.concat(frames), callback);
+  }
+
+  override _final(callback: (error?: Error | null) => void): void {
+    if (!this.#raw.destroyed) {
+      try {
+        this.#raw.write(encodeWsClientFrame(Buffer.alloc(0), 0x08));
+      } catch {
+        /* ignore */
+      }
+    }
+    this.#raw.end(callback);
+  }
+
+  override _destroy(error: Error | null, callback: (error?: Error | null) => void): void {
+    if (!this.#raw.destroyed) this.#raw.destroy(error ?? undefined);
+    callback(error);
+  }
+}
+
+function connectWebSocketOnce(
+  dialHost: string,
+  port: number,
+  wsHost: string,
+  wsPath: string,
+  useTls: boolean,
+  timeoutMs: number,
+): Promise<WebSocketStreamDuplex> {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const raw = net.connect(port, dialHost);
+    let transport: Duplex = raw;
+    const fail = (err: Error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      transport.destroy();
+      raw.destroy();
+      reject(err);
+    };
+    const timer = setTimeout(() => fail(new Error("Shadowsocks WebSocket connect timed out")), timeoutMs);
+    timer.unref?.();
+
+    const startUpgrade = () => {
+      const secKey = randomBytes(16).toString("base64");
+      const expectedAccept = createHash("sha1").update(secKey + WS_GUID).digest("base64");
+      let buf = Buffer.alloc(0);
+      const onData = (d: Buffer) => {
+        buf = Buffer.concat([buf, d]);
+        const idx = buf.indexOf("\r\n\r\n");
+        if (idx < 0) {
+          if (buf.length > 16384) fail(new Error("WebSocket upgrade header too large"));
+          return;
+        }
+        transport.removeListener("data", onData);
+        transport.removeListener("error", fail);
+        const head = buf.toString("latin1", 0, idx);
+        const statusLine = head.split("\r\n", 1)[0];
+        const accept = head.match(/^sec-websocket-accept:\s*([^\r\n]+)/im)?.[1]?.trim();
+        if (!/^HTTP\/1\.1\s+101\b/i.test(statusLine) || accept !== expectedAccept) {
+          fail(new Error(`WebSocket upgrade rejected (${statusLine.trim()})`));
+          return;
+        }
+        settled = true;
+        clearTimeout(timer);
+        resolve(new WebSocketStreamDuplex(transport, buf.subarray(idx + 4)));
+      };
+      transport.on("data", onData);
+      transport.write(
+        `GET ${wsPath} HTTP/1.1\r\nHost: ${wsHost}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: ${secKey}\r\nSec-WebSocket-Version: 13\r\nUser-Agent: Mozilla/5.0\r\n\r\n`,
+      );
+    };
+
+    raw.once("error", fail);
+    raw.once("connect", () => {
+      if (settled) return;
+      try {
+        raw.setNoDelay(true);
+      } catch {
+        /* ignore */
+      }
+      if (!useTls) {
+        startUpgrade();
+        return;
+      }
+      const tlsSock = connectFragmentedTls(
+        raw,
+        { servername: wsHost, ALPNProtocols: ["http/1.1"] },
+        currentFragment(),
+      );
+      transport = tlsSock;
+      tlsSock.once("error", fail);
+      tlsSock.once("secureConnect", () => {
+        if (!settled) startUpgrade();
+      });
+    });
+  });
+}
+
+async function connectWebSocketStream(cfg: ShadowsocksConfig, timeoutMs: number): Promise<WebSocketStreamDuplex> {
+  const wsHost = (cfg.pluginHost || cfg.host).replace(/[\r\n]/g, "");
+  const wsPath = (cfg.pluginPath && cfg.pluginPath.startsWith("/") ? cfg.pluginPath : `/${cfg.pluginPath || ""}`).replace(/[\r\n]/g, "");
+  const useTls = cfg.pluginTls === true;
+  try {
+    return await connectWebSocketOnce(cfg.host, cfg.port, wsHost, wsPath, useTls, timeoutMs);
+  } catch (err) {
+    // If this is a TLS+WebSocket server on port 443 (typically behind Cloudflare CDN) and the operator has a scanned
+    // Clean Cloudflare IP different from cfg.host, automatically retry over the Clean Cloudflare IP!
+    const cleanCf = useTls && cfg.port === 443 ? cleanIpFor("cloudflare") : null;
+    if (cleanCf && cleanCf !== cfg.host && cfg.host !== "127.0.0.1") {
+      return connectWebSocketOnce(cleanCf, cfg.port, wsHost, wsPath, useTls, timeoutMs);
+    }
+    throw err;
+  }
+}
+
 /** Dials `target` through a Shadowsocks server (`cfg`), returning an encrypted Duplex stream. */
-export function dialShadowsocks(
+export async function dialShadowsocks(
   cfg: ShadowsocksConfig,
   target: { host: string; port: number },
   timeoutMs = 12_000,
   opts: { saltFilter?: SaltFilter; nowSec?: () => number } = {},
 ): Promise<ShadowsocksTcpStream> {
+  if (cfg.plugin === "v2ray-ws") {
+    const ws = await connectWebSocketStream(cfg, timeoutMs);
+    try {
+      return new ShadowsocksTcpStream(ws, cfg, target, opts);
+    } catch (err) {
+      ws.destroy();
+      throw err;
+    }
+  }
+
   return new Promise((resolve, reject) => {
     const raw = net.connect(cfg.port, cfg.host);
     let settled = false;
@@ -617,7 +997,8 @@ export function dialShadowsocks(
         /* ignore */
       }
       try {
-        resolve(new ShadowsocksTcpStream(raw, cfg, target, opts));
+        const transport: Duplex = cfg.plugin === "obfs-http" ? new ObfsHttpDuplex(raw, cfg.pluginHost || cfg.host) : raw;
+        resolve(new ShadowsocksTcpStream(transport, cfg, target, opts));
       } catch (err) {
         raw.destroy();
         reject(err);

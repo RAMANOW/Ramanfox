@@ -47,6 +47,7 @@ const ACTIONS = new Set([
   "logs", "copy", "copyLogs", "openFirefox", "copySnippet", "reloadList", "checkServers", "setSort",
   "addAccount", "useAccount", "removeAccount", "refreshAccounts", "avatars", "dismissLow", "retrySignIn", "checkEntitled", "tvWait", "tvFind", "tvSend", "showWifiName", "phoneOpen",
   "trustCa", "untrustCa", "dismissTrust", "copyEnv",
+  "setBrowserTls",
   "regenerateProxyLogin", "copyProxyLogin",
   "setOutboundMode", "importShadowsocks", "clearShadowsocks", "testOutbound",
   "runSpeedTest", "cancelSpeedTest", "clearSpeedHistory",

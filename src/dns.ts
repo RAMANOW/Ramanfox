@@ -28,6 +28,8 @@ export const DOH_HOST = "cloudflare-dns.com";
 // after it. A hot config (hot.ts) can replace these rules when the network changes.
 
 const MOZILLA = /(^|\.)(firefox\.com|mozilla\.(com|org|net))$/i;
+const MASQUE_SERVER = /(^|\.)fastly-masque\.net$/i;
+const LOCAL_SUFFIX = /(^localhost$|\.(local|localhost|internal|lan|home|arpa)$)/i;
 const ANYCAST = ["151.101.1.", "151.101.65.", "151.101.129.", "151.101.193."];
 const FALLBACK = { "146.75.": ANYCAST, "151.101.": ANYCAST };
 type LookupCb = (err: NodeJS.ErrnoException | null, address: string | dns.LookupAddress[], family?: number) => void;
@@ -44,6 +46,12 @@ export function alternatives(address: string, rules: Record<string, string[]>): 
 // Iran's resolvers answer blocked names with 10.10.34.34-36 (the "peyvandha" block page) or other private/bogon
 // addresses. Such an answer is as good as none: the name is then asked again over DNS-over-HTTPS, straight to the
 // providers' own IPs (no DNS needed to reach them), with the ClientHello fragmented like any other Anti-DPI dial.
+
+/** True specifically for Iran's national gateway DNS sinkhole (10.10.34.0/24) or unspecified blackhole (0.0.0.0 / ::). Pure. */
+export function isIranSinkholeIp(ip: string): boolean {
+  const t = ip.trim();
+  return /^10\.10\.34\.\d{1,3}$/.test(t) || t === "0.0.0.0" || t === "::";
+}
 
 /** True for an address no public host has: Iran's 10.10.34.x DNS sinkhole, private, loopback, link-local, CGNAT, 0/8, multicast. Pure. */
 export function isPoisonedDnsIp(ip: string): boolean {
@@ -63,6 +71,10 @@ export const DOH_PROVIDERS: readonly { host: string; ips: readonly string[] }[] 
   Object.freeze({ host: "cloudflare-dns.com", ips: Object.freeze(["1.1.1.1", "1.0.0.1"]) }),
   Object.freeze({ host: "dns.quad9.net", ips: Object.freeze(["9.9.9.9", "149.112.112.112"]) }),
   Object.freeze({ host: "dns.google", ips: Object.freeze(["8.8.8.8", "8.8.4.4"]) }),
+  // Cloudflare web-CDN anycast range (104.16.0.0/12) serving Firefox's official DoH endpoint — survives when 1.1.1.1 is IP-blocked
+  Object.freeze({ host: "mozilla.cloudflare-dns.com", ips: Object.freeze(["104.16.248.249", "104.16.249.249"]) }),
+  Object.freeze({ host: "unfiltered.adguard-dns.com", ips: Object.freeze(["94.140.14.140", "94.140.14.141"]) }),
+  Object.freeze({ host: "doh.opendns.com", ips: Object.freeze(["208.67.222.222", "208.67.220.220"]) }),
 ]);
 
 /** A DNS query (RD set, one question) for `host`'s `type` records (1: A), with `id`. Pure. */
@@ -79,21 +91,29 @@ export function buildDnsQuery(host: string, type = 1, id = 0x4242): Buffer {
   return Buffer.concat([head, qname, tail]);
 }
 
-/** One DoH POST over a fresh TLS connection to `ip` (SNI `host`), fragmented as Anti-DPI says; rejects after `timeoutMs`. */
-function dohDirect(ip: string, host: string, q: Buffer, timeoutMs: number): Promise<Buffer> {
+/** One DoH POST over a fresh TLS connection to `ip` (SNI `host`), fragmented as Anti-DPI says; rejects after `timeoutMs` or `signal`. */
+function dohDirect(ip: string, host: string, q: Buffer, timeoutMs: number, signal?: AbortSignal): Promise<Buffer> {
   return new Promise((resolve, reject) => {
+    let settled = false;
     const raw = net.connect(443, ip);
     const sock = connectFragmentedTls(raw, { servername: host, ALPNProtocols: ["http/1.1"] }, currentFragment());
     let buf = Buffer.alloc(0);
     const timer = setTimeout(() => done(new Error("DoH bootstrap timeout")), timeoutMs);
     timer.unref?.();
+    const onAbort = () => done(new Error("DoH bootstrap aborted"));
     const done = (err: Error | null, out?: Buffer) => {
+      if (settled) return;
+      settled = true;
       clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
       sock.destroy();
       raw.destroy();
       if (err) reject(err);
       else resolve(out!);
     };
+    if (signal?.aborted) return onAbort();
+    signal?.addEventListener("abort", onAbort, { once: true });
+    raw.once("error", (e) => done(e));
     sock.once("error", (e) => done(e));
     sock.once("secureConnect", () =>
       sock.end(Buffer.concat([
@@ -118,41 +138,133 @@ function dohDirect(ip: string, host: string, q: Buffer, timeoutMs: number): Prom
   });
 }
 
+const BOOTSTRAP_TTL_MS = 5 * 60_000;
+const bootstrapCache = new Map<string, { ips: string[]; at: number }>();
+
+/** Clears the pre-tunnel encrypted DoH bootstrap cache (for tests or network resets). */
+export function clearBootstrapCache(): void {
+  bootstrapCache.clear();
+}
+
 /** A resolver of `host`'s IPv4 addresses that never asks the local network. */
 export type BootstrapResolver = (host: string) => Promise<string[]>;
 
 /**
- * `host`'s IPv4 addresses over DNS-over-HTTPS, straight to each DOH_PROVIDERS IP in turn (the local resolver never
- * asked), skipping poisoned answers; [] when none of them answers cleanly.
+ * `host`'s IPv4 addresses over DNS-over-HTTPS, racing censorship-resilient DoH endpoints in parallel waves (including
+ * the operator's clean Cloudflare edge IP and Mozilla's 104.16.x.x DoH endpoint when 1.1.1.1 / 8.8.8.8 / 9.9.9.9 are
+ * blocked), skipping poisoned answers; [] when none of them answers cleanly.
  */
 export const bootstrapResolve4: BootstrapResolver = async (host) => {
+  const key = host.toLowerCase();
+  const hit = bootstrapCache.get(key);
+  if (hit && Date.now() - hit.at < BOOTSTRAP_TTL_MS) return hit.ips;
+
   const q = buildDnsQuery(host, 1, Math.floor(Math.random() * 0xffff));
-  for (const p of DOH_PROVIDERS) {
-    for (const ip of p.ips) {
-      try {
-        const ips = answerAddrs(await dohDirect(ip, p.host, q, 4000)).map((a) => a.ip).filter((a) => !isPoisonedDnsIp(a));
-        if (ips.length) return [...new Set(ips)];
-      } catch {
-        /* the next provider */
-      }
+  const cleanCf = cleanIpFor("cloudflare");
+  const wave1: { ip: string; host: string }[] = [
+    ...(cleanCf ? [{ ip: cleanCf, host: "mozilla.cloudflare-dns.com" }] : []),
+    { ip: "104.16.248.249", host: "mozilla.cloudflare-dns.com" },
+    { ip: "1.1.1.1", host: "cloudflare-dns.com" },
+    { ip: "9.9.9.9", host: "dns.quad9.net" },
+  ];
+  const wave2: { ip: string; host: string }[] = [
+    { ip: "8.8.8.8", host: "dns.google" },
+    { ip: "94.140.14.140", host: "unfiltered.adguard-dns.com" },
+    { ip: "208.67.222.222", host: "doh.opendns.com" },
+    { ip: "104.16.249.249", host: "mozilla.cloudflare-dns.com" },
+    { ip: "149.112.112.112", host: "dns.quad9.net" },
+  ];
+
+  const tryWave = async (endpoints: readonly { ip: string; host: string }[], timeoutMs: number): Promise<string[]> => {
+    const ctrl = new AbortController();
+    try {
+      const winner = await Promise.any(
+        endpoints.map(async (ep) => {
+          const ans = await dohDirect(ep.ip, ep.host, q, timeoutMs, ctrl.signal);
+          const ips = answerAddrs(ans).map((a) => a.ip).filter((a) => !isPoisonedDnsIp(a));
+          if (!ips.length) throw new Error("empty/poisoned DoH answer");
+          return [...new Set(ips)];
+        }),
+      );
+      bootstrapCache.set(key, { ips: winner, at: Date.now() });
+      return winner;
+    } finally {
+      ctrl.abort();
+    }
+  };
+
+  try {
+    return await tryWave(wave1, 3200);
+  } catch {
+    try {
+      return await tryWave(wave2, 3600);
+    } catch {
+      return [];
     }
   }
-  return [];
 };
 
 const FASTLY = /^(146\.75\.|151\.101\.)/;
 
 /**
- * `lookup`, with the fallback addresses after each one it gives for Mozilla's hosts: Fastly's 151.101 after its 146.75.
- * A poisoned or failed answer (Iran's 10.10.34.x) is asked again through `bootstrap` (encrypted DoH, outside the local
- * resolver); and a clean Fastly IP the Clean IP Scanner found on this operator goes first when the answer is Fastly's.
+ * `lookup`, hardened against Iranian DNS poisoning and Fastly IP blackholing:
+ * 1. Mozilla control hosts (`firefox.com`, `mozilla.{com,org,net}`): prepends `cleanIpFor("fastly")`, appends Fastly's
+ *    `151.101.{1,65,129,193}.x` anycast alternatives, and rescues poisoned/failed local answers via encrypted `bootstrap`.
+ * 2. Regional Mozilla VPN data servers (`*.fastly-masque.net`): preserves regional exit IPs (no global anycast override),
+ *    while rescuing poisoned (`10.10.34.x` / bogon) or dropped local UDP:53 answers via encrypted `bootstrap`.
+ * 3. All other external domains (e.g. `script.google.com`, Shadowsocks servers, Cloudflare Workers): strips Iran's
+ *    `10.10.34.x` / `0.0.0.0` sinkhole answers and rescues via encrypted `bootstrap`, while leaving localhost (`127.0.0.1`)
+ *    and valid public records untouched.
  */
 export function withFastlyFallback(lookup: typeof dns.lookup, bootstrap: BootstrapResolver = bootstrapResolve4): typeof dns.lookup {
   return ((host: string, options: dns.LookupOptions | number | LookupCb, cb?: LookupCb) => {
     if (typeof options === "function") [cb, options] = [options, {}];
-    if (!MOZILLA.test(host)) return lookup(host, options as dns.LookupAllOptions, cb as never);
     const opts: dns.LookupOptions = typeof options === "number" ? { family: options } : (options ?? {});
+    const isMozilla = MOZILLA.test(host);
+    const isMasque = !isMozilla && MASQUE_SERVER.test(host);
+
+    if (!isMozilla && !isMasque) {
+      if (!host || net.isIP(host) || !host.includes(".") || LOCAL_SUFFIX.test(host)) {
+        return lookup(host, options as dns.LookupAllOptions, cb as never);
+      }
+      // General external domain: rescue only if local DNS returns Iran's 10.10.34.x / 0.0.0.0 sinkhole
+      lookup(host, { ...opts, all: true }, (err, found) => {
+        if (!err && Array.isArray(found)) {
+          const clean = found.filter(({ address }) => !isIranSinkholeIp(address));
+          if (clean.length === found.length && clean.length > 0) {
+            if (opts.all) cb!(null, clean);
+            else cb!(null, clean[0].address, clean[0].family);
+            return;
+          }
+          if (clean.length > 0) {
+            if (opts.all) cb!(null, clean);
+            else cb!(null, clean[0].address, clean[0].family);
+            return;
+          }
+          // All returned records were Iran sinkhole IPs -> rescue via encrypted DoH bootstrap!
+          bootstrap(host).then(
+            (ips) => {
+              if (!ips.length) return cb!(Object.assign(new Error(`poisoned DNS answer for ${host}`), { code: "ENOTFOUND" }), []);
+              const list = ips.map((address) => ({ address, family: 4 }));
+              if (opts.all) cb!(null, list);
+              else cb!(null, list[0].address, list[0].family);
+            },
+            () => cb!(Object.assign(new Error(`poisoned DNS answer for ${host}`), { code: "ENOTFOUND" }), []),
+          );
+          return;
+        }
+        return lookup(host, options as dns.LookupAllOptions, cb as never);
+      });
+      return;
+    }
+
     const finish = (found: dns.LookupAddress[]) => {
+      if (isMasque) {
+        const unique = found.filter((a, i, list) => list.findIndex((b) => b.address === a.address) === i);
+        if (opts.all) cb!(null, unique);
+        else cb!(null, unique[0].address, unique[0].family);
+        return;
+      }
       const rules = hot()?.fallback ?? FALLBACK;
       const clean = found.some(({ address }) => FASTLY.test(address)) ? cleanIpFor("fastly") : null;
       const all = [

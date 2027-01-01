@@ -1309,6 +1309,10 @@ globalThis.RU = {
   "ECH unavailable": "ECH недоступен",
   "DNS poisoning detected": "Обнаружена подмена DNS",
   "DNS clean": "DNS чистый",
+  "Iran (Emergency)": "Иран (экстренный)",
+  "Iran 2026 Stealth": "Стелс Иран 2026",
+  "Browser TLS fingerprint": "TLS-отпечаток браузера",
+  "Mimic modern Chrome/Firefox TLS ciphers and curves to evade JA3/JA4 DPI fingerprinting.": "Имитировать шифры и кривые TLS современных Chrome/Firefox для обхода анализа отпечатков JA3/JA4 в DPI.",
 };
 
 // The locations by code, as the tray and the phone's core have them (nodejs-mobile has no ICU), and first in the window

@@ -27,7 +27,8 @@ import { startProxy, onProxyWarning, onServerTrouble, checkSite, checkVpn, VpnCh
 import { parseSsUri } from "./dist/shadowsocks.js";
 import { useOutbound, testOutboundMode } from "./dist/outbound.js";
 import { runSpeedTest, loadSpeedHistory, clearSpeedHistory } from "./dist/speedtest.js";
-import { ensureFragmentBridge, useFragment, resolveFragmentConfig, resetFragmentMemory, beginSmartConnect, currentSmartDecision, clearSmartDecision } from "./dist/fragment.js";
+import { ensureFragmentBridge, useFragment, useBrowserTls, resolveFragmentConfig, resetFragmentMemory, beginSmartConnect, currentSmartDecision, clearSmartDecision } from "./dist/fragment.js";
+import { clearBootstrapCache } from "./dist/dns.js";
 import { setActiveNetwork, setManualOperator, resetOperatorProfile, operatorSummary, flushNetProfiles, recordDirectBlocked, recordSmartArmOutcome, exportNetProfiles, importNetProfiles } from "./dist/netprofile.js";
 import { scanCleanIps } from "./dist/cleanip.js";
 import { postConnectCheck, probeDpi, formatDiagnosticReport } from "./dist/diagnostics.js";
@@ -278,6 +279,7 @@ export class Controller extends EventEmitter {
     useOutbound({ mode: this.#settings.outboundMode ?? "mozilla", shadowsocks: this.#settings.shadowsocks ?? null });
     useRelay(this.#relay()); // where vpn.mozilla.org is blocked, relay Guardian's control calls (httprelay.ts)
     useFragment(() => resolveFragmentConfig(this.#settings.antiDpiMode, this.#settings.fragmentStrategy, { length: this.#settings.customFragLength, interval: this.#settings.customFragInterval }));
+    useBrowserTls(() => this.#settings.browserTls !== false);
     setManualOperator(this.#settings.operatorOverride ?? null);
     this.#android?.setStartOnBoot?.(this.#settings.startOnBoot === true);
     this.#syncWatchdog();
@@ -1866,13 +1868,25 @@ export class Controller extends EventEmitter {
     return ok;
   }
 
-  /** Settings → Fragmentation strategy: "auto" | "tlshello" | "tlshello-sni-split" | "tlshello-ch-split" | "tlshello-stealth" | "tlshello-padded" | "tlshello-stealth-padded" | "tcp". */
+  /** Settings → Fragmentation strategy: "auto" | "tlshello" | "tlshello-sni-split" | "tlshello-ch-split" | "tlshello-stealth" | "tlshello-padded" | "tlshello-stealth-padded" | "tlshello-iran2026" | "tcp". */
   async setFragmentStrategy(strategy) {
-    if (!["auto", "tlshello", "tlshello-sni-split", "tlshello-ch-split", "tlshello-stealth", "tlshello-padded", "tlshello-stealth-padded", "tcp"].includes(strategy)) return false;
+    if (!["auto", "tlshello", "tlshello-sni-split", "tlshello-ch-split", "tlshello-stealth", "tlshello-padded", "tlshello-stealth-padded", "tlshello-iran2026", "tcp"].includes(strategy)) return false;
     const ok = await this.#changeSetting({ fragmentStrategy: strategy === "auto" ? undefined : strategy });
     if (ok) {
       closeWarm();
       log(`anti-dpi: strategy set to ${strategy}`);
+    }
+    return ok;
+  }
+
+  /** Settings → Anti-DPI: mimic modern browser TLS ciphers & curves against JA3/JA4 DPI fingerprinting. */
+  async setBrowserTls(on) {
+    const enable = on !== false;
+    const ok = await this.#changeSetting({ browserTls: enable ? undefined : false });
+    if (ok) {
+      useBrowserTls(() => this.#settings.browserTls !== false);
+      closeWarm();
+      log(`anti-dpi: browser TLS fingerprint ${enable ? "on" : "off"}`);
     }
     return ok;
   }
@@ -1886,6 +1900,7 @@ export class Controller extends EventEmitter {
     if (ok) {
       setManualOperator(clean);
       clearSmartDecision();
+      clearBootstrapCache();
       setPreferredFront(null);
       closeWarm();
       this.#servers.forget();
@@ -1901,6 +1916,7 @@ export class Controller extends EventEmitter {
     resetOperatorProfile();
     resetFragmentMemory();
     clearSmartDecision();
+    clearBootstrapCache();
     setPreferredFront(null);
     closeWarm();
     this.#servers.forget();
@@ -2064,22 +2080,24 @@ export class Controller extends EventEmitter {
     return ok;
   }
 
-  /** Hiddify-style one-tap Region Presets: "ir" | "ru" | "cn" | "free". */
+  /** Hiddify-style one-tap Region Presets: "ir" | "ir-strict" | "ru" | "cn" | "free". */
   async applyRegionPreset(preset) {
-    if (!["ir", "ru", "cn", "free"].includes(preset)) return false;
+    if (!["ir", "ir-strict", "ru", "cn", "free"].includes(preset)) return false;
     const patch =
-      preset === "ir"
-        ? { regionPreset: "ir", antiDpiMode: "smart", fragmentStrategy: undefined, autoFailover: undefined, killSwitch: undefined, autoReconnect: undefined, tunnelWatchdog: undefined }
-        : preset === "ru"
-          ? { regionPreset: "ru", antiDpiMode: "smart", fragmentStrategy: undefined, autoFailover: undefined, killSwitch: undefined, autoReconnect: undefined }
-          : preset === "cn"
-            ? { regionPreset: "cn", antiDpiMode: "strong", fragmentStrategy: "tlshello-stealth-padded", autoFailover: undefined, killSwitch: undefined, autoReconnect: undefined }
-            : { regionPreset: "free", antiDpiMode: "standard", fragmentStrategy: undefined };
+      preset === "ir-strict"
+        ? { regionPreset: "ir-strict", antiDpiMode: "strong", fragmentStrategy: "tlshello-iran2026", browserTls: undefined, autoCleanIp: true, autoFailover: undefined, failoverOrder: "direct-fronting-relay", killSwitch: undefined, autoReconnect: undefined, tunnelWatchdog: undefined }
+        : preset === "ir"
+          ? { regionPreset: "ir", antiDpiMode: "smart", fragmentStrategy: undefined, browserTls: undefined, autoFailover: undefined, killSwitch: undefined, autoReconnect: undefined, tunnelWatchdog: undefined }
+          : preset === "ru"
+            ? { regionPreset: "ru", antiDpiMode: "smart", fragmentStrategy: undefined, browserTls: undefined, autoFailover: undefined, killSwitch: undefined, autoReconnect: undefined }
+            : preset === "cn"
+              ? { regionPreset: "cn", antiDpiMode: "strong", fragmentStrategy: "tlshello-stealth-padded", browserTls: undefined, autoFailover: undefined, killSwitch: undefined, autoReconnect: undefined }
+              : { regionPreset: "free", antiDpiMode: "standard", fragmentStrategy: undefined };
     const ok = await this.#changeSetting(patch);
     if (!ok) return false;
     // Also align Smart Split Tunneling with the chosen region
     const curSplit = this.#settings.split;
-    const wantSmart = preset === "ir" ? true : preset === "ru" ? "ru" : undefined;
+    const wantSmart = preset === "ir" || preset === "ir-strict" ? true : preset === "ru" ? "ru" : undefined;
     if (curSplit.smart !== wantSmart) {
       const nextSplit = { ...curSplit };
       if (wantSmart === undefined) delete nextSplit.smart;
@@ -3547,7 +3565,23 @@ export class Controller extends EventEmitter {
       // the relay's auth key stays in the main process, out of the window; the id (it's in a URL) and whether a key is set are shown
       helper: ["linux", "darwin", "win32"].includes(process.platform) ? helperInstalled() : null, // null: no network helper here
       wantGlobal: !this.#settings.proxyOnly, // the mode shown while off
-      settings: { ...this.#settings, relay: this.#settings.relay ? { deploymentId: this.#settings.relay.deploymentId, set: true } : null, shadowsocks: this.#settings.shadowsocks ? { host: this.#settings.shadowsocks.host, port: this.#settings.shadowsocks.port, method: this.#settings.shadowsocks.method, name: this.#settings.shadowsocks.name ?? null, set: true } : null },
+      settings: {
+        ...this.#settings,
+        relay: this.#settings.relay ? { deploymentId: this.#settings.relay.deploymentId, set: true } : null,
+        shadowsocks: this.#settings.shadowsocks
+          ? {
+              host: this.#settings.shadowsocks.host,
+              port: this.#settings.shadowsocks.port,
+              method: this.#settings.shadowsocks.method,
+              name: this.#settings.shadowsocks.name ?? null,
+              plugin: this.#settings.shadowsocks.plugin ?? null,
+              pluginHost: this.#settings.shadowsocks.pluginHost ?? null,
+              pluginPath: this.#settings.shadowsocks.pluginPath ?? null,
+              pluginTls: this.#settings.shadowsocks.pluginTls === true,
+              set: true,
+            }
+          : null,
+      },
       lanIp: lanIp(),
       shareTg: this.#telegram(),
       smartDns: SMART_DNS ? { on: !!this.#smartDns, error: this.#smartDnsError, yields: this.#smartDnsYields } : null, // null: not on a phone

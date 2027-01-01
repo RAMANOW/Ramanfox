@@ -46,11 +46,13 @@ export interface Settings {
   customFragInterval?: string; // optional manual TLS fragment delay range "min-max" ms (e.g. "5-15")
   showSpeedBar?: false; // live speed & traffic bar on Home screen; on, no key
   autoCleanIp?: true; // auto-scan Clean IPs when switching operator/network; off, no key
+  browserTls?: false; // mimic modern browser TLS ciphers/curves against JA3/JA4 DPI; on, no key
   outboundMode?: Exclude<OutboundMode, "mozilla">; // "shadowsocks" | "chain"; "mozilla" (default) omitted
   shadowsocks?: ShadowsocksConfig; // on-device Shadowsocks server config (never logged or sent elsewhere)
 }
 
 export type OutboundMode = "mozilla" | "shadowsocks" | "chain";
+export type SsPluginMode = "obfs-http" | "v2ray-ws";
 
 export interface ShadowsocksConfig {
   host: string;
@@ -58,10 +60,14 @@ export interface ShadowsocksConfig {
   method: string;
   password: string;
   name?: string;
+  plugin?: SsPluginMode;
+  pluginHost?: string;
+  pluginPath?: string;
+  pluginTls?: boolean;
 }
 
 export type ThemeId = "classic" | "amoled" | "ocean" | "purple";
-export type RegionPreset = "ir" | "ru" | "cn" | "free";
+export type RegionPreset = "ir" | "ir-strict" | "ru" | "cn" | "free";
 
 /** Parses a "min-max" integer range (or single int "n" as [n, n]) within [lo, hi]; null if invalid. Pure. */
 export function parseRange(raw: unknown, lo: number, hi: number): [number, number] | null {
@@ -81,11 +87,11 @@ export function normalizeRange(raw: unknown, lo: number, hi: number): string | u
 }
 
 export type AntiDpiMode = "smart" | "auto" | "standard" | "strong" | "off";
-export type FragmentStrategyChoice = "auto" | "tlshello" | "tlshello-sni-split" | "tlshello-ch-split" | "tlshello-stealth" | "tlshello-padded" | "tlshello-stealth-padded" | "tcp";
+export type FragmentStrategyChoice = "auto" | "tlshello" | "tlshello-sni-split" | "tlshello-ch-split" | "tlshello-stealth" | "tlshello-padded" | "tlshello-stealth-padded" | "tlshello-iran2026" | "tcp";
 export type FailoverOrder = "direct-relay-fronting" | "direct-fronting-relay" | "relay-fronting-direct";
 
 const OPERATOR_IDS = new Set(["irancell", "mci", "rightel", "shatel", "tci", "mobinnet", "asiatech", "parsonline", "hiweb", "zitel", "respina", "afranet"]);
-const FRAG_STRATEGIES = new Set(["tlshello", "tlshello-sni-split", "tlshello-ch-split", "tlshello-stealth", "tlshello-padded", "tlshello-stealth-padded", "tcp"]);
+const FRAG_STRATEGIES = new Set(["tlshello", "tlshello-sni-split", "tlshello-ch-split", "tlshello-stealth", "tlshello-padded", "tlshello-stealth-padded", "tlshello-iran2026", "tcp"]);
 
 /** A network's rule: connect on joining it; or pause there (disconnect, and connect again as before on leaving it). */
 export type NetRule = "connect" | "pause";
@@ -194,11 +200,12 @@ export function parseSettings(json: string): Settings {
     ...(o.autoAccountSwitch === false && { autoAccountSwitch: false as const }),
     ...(o.startOnBoot === true && { startOnBoot: true as const }),
     ...(o.theme === "amoled" || o.theme === "ocean" || o.theme === "purple" ? { theme: o.theme } : {}),
-    ...(o.regionPreset === "ir" || o.regionPreset === "ru" || o.regionPreset === "cn" || o.regionPreset === "free" ? { regionPreset: o.regionPreset } : {}),
+    ...(o.regionPreset === "ir" || o.regionPreset === "ir-strict" || o.regionPreset === "ru" || o.regionPreset === "cn" || o.regionPreset === "free" ? { regionPreset: o.regionPreset } : {}),
     ...(normalizeRange(o.customFragLength, 1, 1024) ? { customFragLength: normalizeRange(o.customFragLength, 1, 1024) } : {}),
     ...(normalizeRange(o.customFragInterval, 0, 500) ? { customFragInterval: normalizeRange(o.customFragInterval, 0, 500) } : {}),
     ...(o.showSpeedBar === false && { showSpeedBar: false as const }),
     ...(o.autoCleanIp === true && { autoCleanIp: true as const }),
+    ...(o.browserTls === false && { browserTls: false as const }),
     ...(o.outboundMode === "shadowsocks" || o.outboundMode === "chain" ? { outboundMode: o.outboundMode } : {}),
     ...(parseShadowsocks(o.shadowsocks) ? { shadowsocks: parseShadowsocks(o.shadowsocks) } : {}),
   };
@@ -219,12 +226,19 @@ function parseShadowsocks(v: unknown): ShadowsocksConfig | undefined {
   if (!validPort(o.port)) return undefined;
   if (typeof o.method !== "string" || !SS_METHODS.has(o.method)) return undefined;
   if (typeof o.password !== "string" || !o.password || o.password.length > 512) return undefined;
+  const plugin: SsPluginMode | undefined = o.plugin === "obfs-http" || o.plugin === "v2ray-ws" ? o.plugin : undefined;
+  const pluginHost = typeof o.pluginHost === "string" && o.pluginHost.trim() && o.pluginHost.length <= 253 ? o.pluginHost.trim() : undefined;
+  const pluginPath = typeof o.pluginPath === "string" && o.pluginPath.startsWith("/") && o.pluginPath.length <= 256 ? o.pluginPath : undefined;
   return {
     host: o.host.trim(),
     port: o.port,
     method: o.method,
     password: o.password,
     ...(typeof o.name === "string" && o.name.trim() ? { name: o.name.trim().slice(0, 80) } : {}),
+    ...(plugin ? { plugin } : {}),
+    ...(plugin && pluginHost ? { pluginHost } : {}),
+    ...(plugin === "v2ray-ws" && pluginPath ? { pluginPath } : {}),
+    ...(plugin === "v2ray-ws" && o.pluginTls === true ? { pluginTls: true } : {}),
   };
 }
 

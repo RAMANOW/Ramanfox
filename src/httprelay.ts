@@ -17,7 +17,7 @@ import net from "node:net";
 import { gunzipSync } from "node:zlib";
 import type { Settings } from "./settings.js";
 import { connectFragmentedTls, currentFragment } from "./fragment.js";
-import { cleanIpFor } from "./netprofile.js";
+import { cleanIpFor, getLearnedFront, recordLearnedFront } from "./netprofile.js";
 
 /** A configured relay: the Apps Script /exec endpoint and its shared secret. */
 export interface RelayConfig {
@@ -32,6 +32,8 @@ export const relayUrl = (deploymentId: string): string =>
 /** True for a Google Apps Script relay; false for a custom one (a Cloudflare Worker running assets/relay/worker.js). Pure. */
 export const isAppsScriptRelay = (url: string): boolean => /^https:\/\/script\.google\.com\/macros\//i.test(url);
 
+const GOOGLE_FRONTS = ["www.gstatic.com", "www.google.com", "dl.google.com", "fonts.googleapis.com", "clients3.google.com"] as const;
+
 /**
  * Keeps custom relays' connections (Cloudflare Workers) dialed like the VPN's own: to the operator's clean Cloudflare
  * IP when the Clean IP Scanner found one, the ClientHello fragmented by Anti-DPI, the Worker's name as SNI.
@@ -44,6 +46,112 @@ class WorkerAgent extends https.Agent {
   }
 }
 export const workerAgent: https.Agent = new WorkerAgent({ keepAlive: true, maxSockets: 16, timeout: 30_000 });
+
+/**
+ * Fronted + Anti-DPI-fragmented Google agent for reaching `script.google.com` and `script.googleusercontent.com`
+ * when Iranian ISPs poison or SNI-reset Apps Script directly before the VPN tunnel is up.
+ */
+class FrontedGoogleAgent extends https.Agent {
+  createConnection(options: { host?: string; port?: number; servername?: string; rejectUnauthorized?: boolean }): net.Socket {
+    const sni = options.servername || "www.gstatic.com";
+    const targetHost = options.host && net.isIP(options.host) ? options.host : (cleanIpFor("google") ?? options.host ?? "www.gstatic.com");
+    const raw = net.connect(options.port ?? 443, targetHost);
+    return connectFragmentedTls(raw, { servername: sni, ALPNProtocols: ["http/1.1"], rejectUnauthorized: options.rejectUnauthorized !== false }, currentFragment());
+  }
+}
+export const googleFrontAgent: https.Agent = new FrontedGoogleAgent({ keepAlive: true, maxSockets: 8, timeout: 30_000 });
+
+/**
+ * Executes an Apps Script POST over Google Domain Fronting + Anti-DPI TLS fragmentation, following up to 3 redirects
+ * (`script.googleusercontent.com`) over the same fronted Google edge and rotating fronting SNI once on TLS/transport error.
+ */
+export async function postAppsScriptFronted(
+  url: string,
+  body: string,
+  opts: { timeoutMs?: number; signal?: AbortSignal; agent?: https.Agent; dialHost?: string; dialPort?: number } = {},
+): Promise<{ status: number; text: string }> {
+  const learned = getLearnedFront();
+  const initialSni = learned && (GOOGLE_FRONTS as readonly string[]).includes(learned) ? learned : GOOGLE_FRONTS[0];
+  const snis = [initialSni, ...GOOGLE_FRONTS.filter((s) => s !== initialSni)];
+
+  const runOnceWithSni = async (sni: string): Promise<{ status: number; text: string }> => {
+    let curUrl = new URL(url);
+    let curMethod: "POST" | "GET" = "POST";
+    let curBody: string | undefined = body;
+
+    for (let hop = 0; hop <= 3; hop++) {
+      const step = await new Promise<{ status: number; location?: string; text: string }>((resolve, reject) => {
+        const headers: Record<string, string | number> = {
+          host: curUrl.host,
+          "accept-encoding": "gzip",
+        };
+        if (curBody !== undefined) {
+          headers["content-type"] = "application/json";
+          headers["content-length"] = Buffer.byteLength(curBody);
+        }
+        const req = https.request(
+          {
+            host: opts.dialHost ?? cleanIpFor("google") ?? "www.gstatic.com",
+            port: opts.dialPort ?? (Number(curUrl.port) || 443),
+            servername: sni,
+            method: curMethod,
+            path: curUrl.pathname + curUrl.search,
+            agent: opts.agent ?? googleFrontAgent,
+            timeout: opts.timeoutMs ?? 45_000,
+            headers,
+            ...(opts.signal ? { signal: opts.signal } : {}),
+          },
+          (res) => {
+            const chunks: Buffer[] = [];
+            res.on("data", (c: Buffer) => chunks.push(c));
+            res.on("error", reject);
+            res.on("end", () => {
+              try {
+                let buf = Buffer.concat(chunks);
+                if (res.headers["content-encoding"] === "gzip") buf = gunzipSync(buf);
+                const loc = typeof res.headers.location === "string" ? res.headers.location : undefined;
+                resolve({ status: res.statusCode ?? 0, location: loc, text: buf.toString("utf8") });
+              } catch (err) {
+                reject(err);
+              }
+            });
+          },
+        );
+        req.on("timeout", () => req.destroy(new Error("relay timed out")));
+        req.on("error", reject);
+        req.end(curBody);
+      });
+
+      if ((step.status === 301 || step.status === 302 || step.status === 303 || step.status === 307 || step.status === 308) && step.location && hop < 3) {
+        const nextUrl = new URL(step.location, curUrl);
+        if (/\.(google\.com|googleusercontent\.com)$/i.test(nextUrl.hostname) || nextUrl.hostname === "127.0.0.1" || nextUrl.hostname === "localhost") {
+          curUrl = nextUrl;
+          if (step.status === 301 || step.status === 302 || step.status === 303) {
+            curMethod = "GET";
+            curBody = undefined;
+          }
+          continue;
+        }
+      }
+      return { status: step.status, text: step.text };
+    }
+    throw new Error("relay: too many redirects");
+  };
+
+  let lastErr: unknown;
+  for (let i = 0; i < Math.min(2, snis.length); i++) {
+    const sni = snis[i];
+    try {
+      const res = await runOnceWithSni(sni);
+      if (!opts.dialHost || opts.dialHost !== "127.0.0.1") recordLearnedFront(sni);
+      return res;
+    } catch (err) {
+      lastErr = err;
+      if (opts.signal?.aborted) throw err;
+    }
+  }
+  throw lastErr instanceof Error ? lastErr : new Error(String(lastErr));
+}
 
 /** One POST of `body` to a custom relay at `url` (WorkerAgent); its status and body text. */
 export function postCustomRelay(url: string, body: string, opts: { timeoutMs?: number; signal?: AbortSignal; agent?: https.Agent } = {}): Promise<{ status: number; text: string }> {
@@ -174,15 +282,47 @@ export async function relayRequest(
   if (signal?.aborted) ctrl.abort(signal.reason);
   else signal?.addEventListener("abort", onAbort, { once: true });
   try {
+    const jsonBody = JSON.stringify(payload);
     if (!isAppsScriptRelay(relay.url) && /^https:\/\//i.test(relay.url)) {
-      const res = await postCustomRelay(relay.url, JSON.stringify(payload), { signal: ctrl.signal });
+      const res = await postCustomRelay(relay.url, jsonBody, { signal: ctrl.signal });
       if (res.status !== 200) throw new Error(`relay: the Worker returned HTTP ${res.status}`);
       return envelopeResponse(parseEnvelope(res.text));
+    }
+    if (isAppsScriptRelay(relay.url)) {
+      // Try direct fetch with a short 8s cap first (preserves fast direct path & mocked fetch in unit tests);
+      // on any network/TLS/reset/timeout failure (Iranian SNI/DNS block on script.google.com), immediately switch
+      // to Google Domain Fronting + Anti-DPI TLS fragmentation!
+      const directCtrl = new AbortController();
+      const directCap = setTimeout(() => directCtrl.abort(new Error("direct script.google.com timed out")), 8_000);
+      directCap.unref?.();
+      const fwdAbort = () => directCtrl.abort(ctrl.signal.reason);
+      if (ctrl.signal.aborted) directCtrl.abort(ctrl.signal.reason);
+      else ctrl.signal.addEventListener("abort", fwdAbort, { once: true });
+      try {
+        const res = await fetch(relay.url, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: jsonBody,
+          signal: directCtrl.signal,
+        });
+        if (!res.ok) throw Object.assign(new Error(`relay: Apps Script returned HTTP ${res.status}`), { httpStatus: res.status });
+        return envelopeResponse(parseEnvelope(await res.text()));
+      } catch (err) {
+        if (ctrl.signal.aborted || typeof (err as { httpStatus?: number })?.httpStatus === "number" || /^relay:/.test((err as Error).message)) {
+          throw err;
+        }
+        const fronted = await postAppsScriptFronted(relay.url, jsonBody, { signal: ctrl.signal });
+        if (fronted.status !== 200) throw new Error(`relay: Apps Script returned HTTP ${fronted.status}`);
+        return envelopeResponse(parseEnvelope(fronted.text));
+      } finally {
+        clearTimeout(directCap);
+        ctrl.signal.removeEventListener("abort", fwdAbort);
+      }
     }
     const res = await fetch(relay.url, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify(payload),
+      body: jsonBody,
       signal: ctrl.signal,
     });
     if (!res.ok) throw new Error(`relay: Apps Script returned HTTP ${res.status}`);

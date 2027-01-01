@@ -157,7 +157,7 @@ setNetProfilePath(path.join(profDir, "netprofiles.json"));
 resetNetProfiles();
 resetFragmentMemory();
 const t0 = 1_000_000;
-assert.equal(FRAGMENT_PROFILES.length, 10);
+assert.equal(FRAGMENT_PROFILES.length, 11);
 for (let i = 0; i < FRAGMENT_PROFILES.length; i++) {
   assert.deepEqual(fragmentForAttempt(host, i, t0), FRAGMENT_PROFILES[i], `attempt ${i}: ${FRAGMENT_PROFILES[i].name}`);
 }

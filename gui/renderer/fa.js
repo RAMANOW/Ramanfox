@@ -1310,6 +1310,10 @@ globalThis.FA = {
   "ECH unavailable": "ECH در دسترس نیست",
   "DNS poisoning detected": "مسمومیت DNS شناسایی شد",
   "DNS clean": "DNS سالم است",
+  "Iran (Emergency)": "ایران (اضطراری)",
+  "Iran 2026 Stealth": "ضد فیلتر ویژه ایران",
+  "Browser TLS fingerprint": "اثر انگشت TLS مرورگر",
+  "Mimic modern Chrome/Firefox TLS ciphers and curves to evade JA3/JA4 DPI fingerprinting.": "شبیه‌سازی رمزنگاری‌ها و خم‌های TLS مرورگرهای Chrome/Firefox برای دور زدن تشخیص اثر انگشت JA3/JA4 در فیلترینگ هوشمند.",
 };
 
 // The locations by code, as Intl.DisplayNames has them in Persian: for the tray and the phone's core (nodejs-mobile has

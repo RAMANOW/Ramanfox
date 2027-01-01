@@ -34,7 +34,7 @@ import {
 } from "./netprofile.js";
 
 export type FragmentMode = "tlshello" | "tcp" | "off";
-export type FragmentStrategy = "standard" | "sni-ultra" | "ch-head";
+export type FragmentStrategy = "standard" | "sni-ultra" | "ch-head" | "iran-2026";
 
 export interface FragmentConfig {
   /** Whether Anti-DPI fragmentation is active. */
@@ -56,7 +56,7 @@ export interface FragmentConfig {
   maxIntervalMs: number;
   /** When true, guarantees a split point strictly inside the TLS SNI hostname if present. */
   splitSni: boolean;
-  /** Optional specialized cut strategy: "standard", "sni-ultra" (multi-cut inside SNI), or "ch-head" (cut at ClientHello header byte 2 + SNI). */
+  /** Optional specialized cut strategy: "standard", "sni-ultra" (multi-cut inside SNI), "ch-head" (cut at ClientHello header byte 2 + SNI), or "iran-2026" (2-byte + 5-byte header cuts + per-label SNI shredding). */
   strategy?: FragmentStrategy;
   /** Human-readable preset name for logs and diagnostics. */
   name?: string;
@@ -77,6 +77,41 @@ export interface FragmentConfig {
 export const SSL_OP_TLSEXT_PADDING = 0x10;
 /** Classic key shares used by padded profiles so the ClientHello stays small enough for OpenSSL to pad. */
 export const PADDED_ECDH_CURVES = "X25519:P-256:P-384";
+
+/** Modern Chrome / Firefox TLS 1.3 + ECDHE AEAD cipher suite order to evade JA3/JA4 utility-client DPI fingerprinting. */
+export const BROWSER_TLS_CIPHERS = [
+  "TLS_AES_128_GCM_SHA256",
+  "TLS_AES_256_GCM_SHA384",
+  "TLS_CHACHA20_POLY1305_SHA256",
+  "ECDHE-ECDSA-AES128-GCM-SHA256",
+  "ECDHE-RSA-AES128-GCM-SHA256",
+  "ECDHE-ECDSA-AES256-GCM-SHA384",
+  "ECDHE-RSA-AES256-GCM-SHA384",
+  "ECDHE-ECDSA-CHACHA20-POLY1305",
+  "ECDHE-RSA-CHACHA20-POLY1305",
+].join(":");
+
+let browserTlsSource: () => boolean = () => true;
+
+/** Configures whether outgoing Anti-DPI TLS connections mimic modern browser ciphers & curves (default: true). */
+export function useBrowserTls(next: boolean | (() => boolean)): void {
+  browserTlsSource = typeof next === "function" ? next : () => next !== false;
+}
+
+/** True when Browser TLS fingerprint camouflage is enabled. */
+export function browserTlsOn(): boolean {
+  return browserTlsSource() !== false;
+}
+
+/** Applies modern browser cipher suites and ECDH curves to `opts` unless explicitly overridden. Pure given `enabled`. */
+export function browserTlsOptions(opts: tls.ConnectionOptions, enabled = browserTlsOn()): tls.ConnectionOptions {
+  if (!enabled) return opts;
+  return {
+    ...opts,
+    ...(opts.ciphers ? {} : { ciphers: BROWSER_TLS_CIPHERS }),
+    ...(opts.ecdhCurve ? {} : { ecdhCurve: PADDED_ECDH_CURVES }),
+  };
+}
 
 /** Applies the padded-ClientHello TLS options for `cfg` to `opts` (no-op unless `cfg.pad`). Pure. */
 export function paddedTlsOptions(opts: tls.ConnectionOptions, cfg: Pick<FragmentConfig, "pad">): tls.ConnectionOptions {
@@ -120,7 +155,8 @@ export function normalizeFragment(cfg: Partial<FragmentConfig> | undefined): Fra
   const minIntervalMs = Math.max(0, Math.min(500, Math.floor(Number.isFinite(cfg?.minIntervalMs) ? cfg!.minIntervalMs! : base.minIntervalMs)));
   const maxIntervalMs = Math.max(minIntervalMs, Math.min(1000, Math.floor(Number.isFinite(cfg?.maxIntervalMs) ? cfg!.maxIntervalMs! : base.maxIntervalMs)));
   const splitSni = typeof cfg?.splitSni === "boolean" ? cfg.splitSni : base.splitSni;
-  const strategy: FragmentStrategy = cfg?.strategy === "sni-ultra" || cfg?.strategy === "ch-head" ? cfg.strategy : "standard";
+  const strategy: FragmentStrategy =
+    cfg?.strategy === "sni-ultra" || cfg?.strategy === "ch-head" || cfg?.strategy === "iran-2026" ? cfg.strategy : "standard";
   const name = typeof cfg?.name === "string" && cfg.name ? cfg.name : !enabled || mode === "off" ? "off" : strategy !== "standard" ? `${mode}-${strategy}` : mode;
   const pinned = cfg?.pinned === true;
   const smart = cfg?.smart === true;
@@ -184,6 +220,8 @@ export const FRAGMENT_PROFILES: readonly Readonly<FragmentConfig>[] = Object.fre
   // RFC 7685 padded ClientHello (OpenSSL-generated, transcript-safe) + record split: defeats length/shape-keyed DPI
   Object.freeze({ enabled: true, mode: "tlshello", minLength: 10, maxLength: 40, minIntervalMs: 5, maxIntervalMs: 15, splitSni: true, strategy: "standard", name: "tlshello-padded", pad: true }),
   Object.freeze({ enabled: true, mode: "tlshello", minLength: 1, maxLength: 7, minIntervalMs: 18, maxIntervalMs: 55, splitSni: true, strategy: "sni-ultra", name: "tlshello-stealth-padded", pad: true }),
+  // Hardened Iran 2026 NGFW profile: 2-byte + 5-byte ClientHello header cuts + 1-5 B SNI shredding + RFC 7685 padding + jitter
+  Object.freeze({ enabled: true, mode: "tlshello", minLength: 1, maxLength: 5, minIntervalMs: 12, maxIntervalMs: 42, splitSni: true, strategy: "iran-2026", name: "tlshello-iran2026", pad: true }),
   Object.freeze({ enabled: true, mode: "tcp", minLength: 10, maxLength: 30, minIntervalMs: 5, maxIntervalMs: 15, splitSni: true, strategy: "standard", name: "tcp" }),
   Object.freeze({ enabled: true, mode: "tcp", minLength: 2, maxLength: 8, minIntervalMs: 8, maxIntervalMs: 18, splitSni: true, strategy: "sni-ultra", name: "tcp-micro" }),
   Object.freeze({ enabled: false, mode: "off", minLength: 10, maxLength: 40, minIntervalMs: 0, maxIntervalMs: 0, splitSni: false, strategy: "standard", name: "off" }),
@@ -416,13 +454,15 @@ export function fragmentForAttempt(
         preferred = normalizeFragment({
           ...learned,
           enabled: learned.mode !== "off",
-          pad: learned.name?.includes("padded") === true,
+          pad: learned.name?.includes("padded") === true || learned.name?.includes("iran2026") === true,
           strategy:
-            learned.name?.includes("sni-split") || learned.name?.includes("stealth") || learned.name?.includes("tcp-micro")
-              ? "sni-ultra"
-              : learned.name?.includes("ch-split")
-                ? "ch-head"
-                : "standard",
+            learned.name?.includes("iran2026")
+              ? "iran-2026"
+              : learned.name?.includes("sni-split") || learned.name?.includes("stealth") || learned.name?.includes("tcp-micro")
+                ? "sni-ultra"
+                : learned.name?.includes("ch-split")
+                  ? "ch-head"
+                  : "standard",
         });
       }
     }
@@ -611,6 +651,48 @@ function planCuts(payloadLen: number, sni: SniRange | null, cfg: FragmentConfig,
 
   const maxCuts = MAX_FRAGMENTS - 1;
   const strategy = cfg.strategy ?? "standard";
+
+  // "iran-2026": dual ClientHello header cuts (bytes 2 & 5) + SNI extension header cut + guaranteed per-label SNI shredding.
+  if (strategy === "iran-2026") {
+    if (payloadLen > 4) pushCut(2);
+    if (payloadLen > 8) pushCut(5);
+    if (cfg.splitSni && sni && sni.end - sni.start >= 3) {
+      const planned = new Set<number>(cuts);
+      if (sni.start > 8) planned.add(Math.max(6, sni.start - 3));
+      if (sni.start > 5) planned.add(sni.start);
+      // Guarantee internal splits inside every label >= 4 chars (and two cuts inside long labels >= 10 chars like "fastly-masque")
+      let rel = 0;
+      for (const label of sni.hostname.split(".")) {
+        const lStart = sni.start + rel;
+        if (label.length >= 10) {
+          const c1 = lStart + rand(2, 4);
+          const c2 = lStart + rand(Math.min(label.length - 2, 6), label.length - 2);
+          planned.add(c1);
+          planned.add(c2);
+        } else if (label.length >= 4) {
+          planned.add(lStart + rand(1, label.length - 2));
+        } else if (label.length >= 2 && planned.size < maxCuts - 2) {
+          planned.add(lStart + 1);
+        }
+        rel += label.length + 1; // include dot
+        if (rel - 1 < sni.hostname.length && planned.size < maxCuts - 1) {
+          planned.add(sni.start + rel - 1);
+        }
+      }
+      // Fallback for single-token / short SNIs without >=4-char labels
+      if (planned.size <= 4 && sni.end - sni.start >= 2) {
+        planned.add(rand(sni.start + 1, sni.end - 1));
+      }
+      if (sni.end < payloadLen) planned.add(sni.end);
+      const sorted = [...planned].filter((o) => o > 0 && o < payloadLen).sort((a, b) => a - b).slice(0, maxCuts);
+      cuts.length = 0;
+      for (const o of sorted) pushCut(o);
+      if (sni.end + 4 < payloadLen && cuts.length < maxCuts) {
+        pushCut(Math.min(payloadLen - 1, sni.end + rand(2, Math.max(4, cfg.maxLength))));
+      }
+      return cuts;
+    }
+  }
 
   // "ch-head": split immediately after byte 2 of the handshake header so DPI never sees the full header in record 0.
   if (strategy === "ch-head" && payloadLen > 4) {
@@ -1065,7 +1147,7 @@ export function connectFragmentedTls(
   rand: RandFn = defaultRand,
 ): tls.TLSSocket {
   const norm = normalizeFragment(cfg);
-  opts = paddedTlsOptions(opts, norm);
+  opts = browserTlsOptions(paddedTlsOptions(opts, norm));
   if (!fragmentOn(norm)) return tls.connect({ ...opts, socket: raw });
 
   if (!bridgePort) {

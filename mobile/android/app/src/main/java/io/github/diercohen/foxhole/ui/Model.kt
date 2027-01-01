@@ -128,6 +128,10 @@ data class ShadowsocksInfo(
   val method: String,
   val name: String?,
   val set: Boolean,
+  val plugin: String? = null,
+  val pluginHost: String? = null,
+  val pluginPath: String? = null,
+  val pluginTls: Boolean = false,
 )
 
 @Immutable
@@ -209,6 +213,7 @@ data class Settings(
   val customFragInterval: String = "",
   val showSpeedBar: Boolean = true,
   val autoCleanIp: Boolean = false,
+  val browserTls: Boolean = true,
   val outboundMode: String = "mozilla",
   val shadowsocks: ShadowsocksInfo? = null,
 )
@@ -610,9 +615,20 @@ data class State(
           customFragInterval = st.optString("customFragInterval", ""),
           showSpeedBar = st.optBoolean("showSpeedBar", true),
           autoCleanIp = st.optBoolean("autoCleanIp", false),
+          browserTls = st.optBoolean("browserTls", true),
           outboundMode = st.str("outboundMode") ?: "mozilla",
           shadowsocks = st.obj("shadowsocks")?.let { ss ->
-            ShadowsocksInfo(ss.optString("host"), ss.optInt("port"), ss.optString("method"), ss.str("name"), ss.optBoolean("set"))
+            ShadowsocksInfo(
+              ss.optString("host"),
+              ss.optInt("port"),
+              ss.optString("method"),
+              ss.str("name"),
+              ss.optBoolean("set"),
+              plugin = ss.str("plugin"),
+              pluginHost = ss.str("pluginHost"),
+              pluginPath = ss.str("pluginPath"),
+              pluginTls = ss.optBoolean("pluginTls", false),
+            )
           },
         ),
         lanIp = o.str("lanIp"),

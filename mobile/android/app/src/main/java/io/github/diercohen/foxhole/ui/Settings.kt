@@ -269,7 +269,7 @@ private fun InfoBox(toneColor: Color, content: @Composable ColumnScope.() -> Uni
   )
 }
 
-private val REGION_PRESETS = listOf("ir", "ru", "cn", "free")
+private val REGION_PRESETS = listOf("ir", "ir-strict", "ru", "cn", "free")
 private val THEMES = listOf("classic", "amoled", "ocean", "purple")
 
 /** Clean collapsible settings section so the Settings sheet stays tidy and fast to navigate. */
@@ -299,7 +299,7 @@ private fun CollapsibleGroup(
   }
 }
 
-/** Hiddify-style one-tap Region Presets (Iran, Russia, China, Free / Direct). */
+/** Hiddify-style one-tap Region Presets (Iran, Iran Emergency, Russia, China, Free / Direct). */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ColumnScope.RegionPresetSection(s: State) {
@@ -309,6 +309,7 @@ private fun ColumnScope.RegionPresetSection(s: State) {
   Hint(w.t("One-tap optimal Anti-DPI, Smart Split Tunneling, and stability preset for your country."))
   val labels = mapOf(
     "ir" to w.t("Iran"),
+    "ir-strict" to w.t("Iran (Emergency)"),
     "ru" to w.t("Russia"),
     "cn" to w.t("China"),
     "free" to w.t("Free / Direct"),
@@ -439,8 +440,13 @@ private fun ColumnScope.OutboundSection(s: State) {
 
   if (ss != null) {
     val tag = ss.name?.takeIf { it.isNotBlank() }?.let { "$it · " } ?: ""
+    val plug = when (ss.plugin) {
+      "v2ray-ws" -> if (ss.pluginTls) " · WS+TLS (${ss.pluginHost ?: ss.host})" else " · WS (${ss.pluginHost ?: ss.host})"
+      "obfs-http" -> " · HTTP-Obfs (${ss.pluginHost ?: ss.host})"
+      else -> ""
+    }
     InfoBox(MintText) {
-      CssText("$tag${ss.host}:${ss.port} (${ss.method})", style = baseText().css(12.5f, 650, MintText))
+      CssText("$tag${ss.host}:${ss.port} (${ss.method})$plug", style = baseText().css(12.5f, 650, MintText))
     }
   } else {
     Hint(w.t("No Shadowsocks server configured yet."))
@@ -579,7 +585,7 @@ private fun ColumnScope.SpeedTestSection(s: State) {
 }
 
 private val ANTI_DPI_MODES = listOf("smart", "auto", "standard", "strong", "off")
-private val FRAG_STRATEGIES = listOf("auto", "tlshello", "tlshello-sni-split", "tlshello-ch-split", "tlshello-stealth", "tlshello-padded", "tlshello-stealth-padded", "tcp")
+private val FRAG_STRATEGIES = listOf("auto", "tlshello", "tlshello-sni-split", "tlshello-ch-split", "tlshello-stealth", "tlshello-padded", "tlshello-stealth-padded", "tlshello-iran2026", "tcp")
 private val OPERATOR_CHOICES = listOf("auto", "irancell", "mci", "rightel", "shatel", "tci", "mobinnet")
 private val FAILOVER_ORDERS = listOf("direct-relay-fronting", "direct-fronting-relay", "relay-fronting-direct")
 
@@ -602,6 +608,7 @@ private fun strategyLabel(id: String?, w: Words): String = when (id) {
   "tlshello-stealth-fast" -> w.t("Stealth Fast")
   "tlshello-padded" -> w.t("TLS Padded")
   "tlshello-stealth-padded" -> w.t("Stealth Padded")
+  "tlshello-iran2026" -> w.t("Iran 2026 Stealth")
   "tcp", "tcp-micro" -> w.t("TCP Split")
   "relay-fronting" -> w.t("Relay + Fronting")
   "off" -> w.t("Off")
@@ -665,6 +672,13 @@ private fun ColumnScope.AntiDpiSection(s: State) {
       }
     }
   }
+  val btls = s.settings.browserTls
+  SwitchLine(
+    { IconLabel(R.drawable.ic_shield, w.t("Browser TLS fingerprint")) },
+    w.t("Mimic modern Chrome/Firefox TLS ciphers and curves to evade JA3/JA4 DPI fingerprinting."),
+    btls,
+    w.t("Browser TLS fingerprint"),
+  ) { Client.fire("setBrowserTls", !btls) }
 }
 
 /** Per-operator Anti-DPI profile: shows active operator, best strategy, success rate & tries, manual selection and reset. */

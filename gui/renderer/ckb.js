@@ -444,6 +444,10 @@ globalThis.CKB = {
   "Copy credentials": "کۆپیکردنی زانیاری چوونەژوورەوە",
   "Regenerate": "دروستکردنەوە",
   "Automatically switch to another signed-in account when your monthly VPN data runs out.": "کاتێک قەبارەی مانگانەی VPN تەواو بوو، خۆکارانە بچۆرە سەر هەژمارە چوونەژوورەوەکەی دیکە.",
+  "Iran (Emergency)": "ئێران (فریاکەوتن)",
+  "Iran 2026 Stealth": "دژەفلتەری تایبەتی ئێران",
+  "Browser TLS fingerprint": "پەنجەمۆری TLSی وێبگەڕ",
+  "Mimic modern Chrome/Firefox TLS ciphers and curves to evade JA3/JA4 DPI fingerprinting.": "لاساییکردنەوەی کۆد و چەماوەکانی TLSی Chrome/Firefox بۆ تێپەڕاندنی ناسینەوەی JA3/JA4 لە فلتەرکردنی زیرەکدا.",
 };
 
 /** Countries' names in Sorani where they differ from Persian's (fa.js FA_COUNTRIES has the rest). */

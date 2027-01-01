@@ -44,7 +44,7 @@ const ACTIONS = new Set([
   "setPostConnectCheck", "runNetworkCheck", "runDpiTest", "copyDiagnostics",
   "setTunnelWatchdog", "setAutoAccountSwitch", "setStartOnBoot",
   "scanCleanIps", "exportOperatorProfiles", "importOperatorProfiles", "copyWorkerScript",
-  "setTheme", "setShowSpeedBar", "setAutoCleanIp", "setCustomFragment", "applyRegionPreset", "pingNow", "clearLogs",
+  "setTheme", "setShowSpeedBar", "setAutoCleanIp", "setBrowserTls", "setCustomFragment", "applyRegionPreset", "pingNow", "clearLogs",
   "regenerateProxyLogin", "copyProxyLogin",
   "setOutboundMode", "importShadowsocks", "clearShadowsocks", "testOutbound",
   "runSpeedTest", "cancelSpeedTest", "clearSpeedHistory",

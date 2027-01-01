@@ -20,7 +20,7 @@ export interface FragmentParamSpec {
   minIntervalMs: number;
   maxIntervalMs: number;
   splitSni: boolean;
-  strategy: "standard" | "sni-ultra" | "ch-head";
+  strategy: "standard" | "sni-ultra" | "ch-head" | "iran-2026";
   name: string;
   /** RFC 7685 OpenSSL ClientHello padding (see FragmentConfig.pad). */
   pad?: boolean;
@@ -109,6 +109,10 @@ export const BANDIT_FRAGMENTS: Readonly<Record<string, Readonly<FragmentParamSpe
     mode: "tlshello", minLength: 1, maxLength: 7, minIntervalMs: 18, maxIntervalMs: 55,
     splitSni: true, strategy: "sni-ultra", name: "tlshello-stealth-padded", pad: true,
   }),
+  "tlshello-iran2026": Object.freeze({
+    mode: "tlshello", minLength: 1, maxLength: 5, minIntervalMs: 12, maxIntervalMs: 42,
+    splitSni: true, strategy: "iran-2026", name: "tlshello-iran2026", pad: true,
+  }),
   tcp: Object.freeze({
     mode: "tcp", minLength: 10, maxLength: 30, minIntervalMs: 5, maxIntervalMs: 15,
     splitSni: true, strategy: "standard", name: "tcp",
@@ -136,7 +140,7 @@ function spec(fragmentName: string, frontHost: string, routeOrder: BanditRouteOr
 
 /**
  * Curated composite arm catalog spanning fragmentation strategies & parameter variants x fronting hosts x route orders.
- * Compact enough (14 arms) to converge rapidly within a handful of real connections on mobile networks.
+ * Compact enough (16 arms) to converge rapidly within a handful of real connections on mobile networks.
  */
 export const BANDIT_ARMS: readonly Readonly<ArmSpec>[] = Object.freeze([
   spec("tlshello", "www.google.com", "direct-relay-fronting"),
@@ -153,6 +157,8 @@ export const BANDIT_ARMS: readonly Readonly<ArmSpec>[] = Object.freeze([
   spec("tlshello", "fonts.googleapis.com", "relay-fronting-direct"),
   spec("tlshello-padded", "www.google.com", "direct-relay-fronting"),
   spec("tlshello-stealth-padded", "www.gstatic.com", "direct-fronting-relay"),
+  spec("tlshello-iran2026", "www.gstatic.com", "direct-fronting-relay"),
+  spec("tlshello-iran2026", "dl.google.com", "relay-fronting-direct"),
 ]);
 
 /** Deterministic Mulberry32 PRNG in [0, 1) for reproducible unit tests. Pure. */
@@ -316,7 +322,9 @@ export function applyDpiPriors(state: BanditState, kinds: readonly DpiFilterKind
     changed = true;
     for (const arm of Object.values(state.arms)) {
       if (kind === "sni-dpi") {
-        if (arm.fragmentName === "tlshello-sni-split" || arm.fragmentName === "tlshello-stealth" || arm.fragmentName === "tlshello-stealth-fast") {
+        if (arm.fragmentName === "tlshello-iran2026") {
+          arm.alpha += 1.8;
+        } else if (arm.fragmentName === "tlshello-sni-split" || arm.fragmentName === "tlshello-stealth" || arm.fragmentName === "tlshello-stealth-fast") {
           arm.alpha += 1.5;
         } else if (arm.fragmentName === "tlshello-stealth-padded") {
           arm.alpha += 1.2;
@@ -324,13 +332,15 @@ export function applyDpiPriors(state: BanditState, kinds: readonly DpiFilterKind
           arm.alpha += 1.0;
         }
       } else if (kind === "rst-dpi") {
-        if (arm.fragmentName === "tlshello-stealth") arm.alpha += 2.0;
+        if (arm.fragmentName === "tlshello-iran2026") arm.alpha += 2.2;
+        else if (arm.fragmentName === "tlshello-stealth") arm.alpha += 2.0;
         else if (arm.fragmentName === "tlshello-stealth-padded") arm.alpha += 1.4;
         else if (arm.fragmentName === "tlshello-stealth-fast" || arm.fragmentName === "tlshello-ch-split" || arm.fragmentName === "tcp-micro") arm.alpha += 1.2;
         else if (arm.fragmentName === "tlshello") arm.beta += 1.0;
       } else if (kind === "dns-poison") {
         if (arm.routeOrder !== "direct-relay-fronting") arm.alpha += 1.2;
-        if (arm.fragmentName === "tlshello-stealth" || arm.fragmentName === "tlshello-sni-split") arm.alpha += 1.0;
+        if (arm.fragmentName === "tlshello-iran2026") arm.alpha += 1.5;
+        else if (arm.fragmentName === "tlshello-stealth" || arm.fragmentName === "tlshello-sni-split") arm.alpha += 1.0;
       } else if (kind === "blocked") {
         if (arm.routeOrder === "relay-fronting-direct") arm.alpha += 2.5;
         else if (arm.routeOrder === "direct-fronting-relay") arm.alpha += 1.2;
